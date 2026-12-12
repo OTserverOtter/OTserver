@@ -16,6 +16,7 @@ import { default as default_b89ebf1ec64a9aa26b93ff0e94d505b5 } from '@/component
 import { default as default_8712540e86c8ec1b8842171d5455844e } from '@/components/ImportStatus'
 import { default as default_269ec8e6f70d6b068e7aa5ffa27b8110 } from '@/components/ImportInstructions'
 import { default as default_fc33955082dea31f4b0ec6d0cb077a17 } from '@/components/OtterScannerActions'
+import { default as default_cb5cb21b2c69e8f31646df3e8813d31a } from '@/components/OtterInternalMicroOtterPasswordField'
 import { default as default_c1520f8119081daafc04e2023c3ef070 } from '@/components/OtterEnrollment'
 import { default as default_57e1d02951085b75686de79503992134 } from '@/components/OtterScannerListView'
 import { default as default_d2eff891bab6ced06a1d8428d5433c5a } from '@/components/OtterReleaseActions'
@@ -64,6 +65,8 @@ export const importMap = {
   '@/components/ImportStatus#default': default_8712540e86c8ec1b8842171d5455844e,
   '@/components/ImportInstructions#default': default_269ec8e6f70d6b068e7aa5ffa27b8110,
   '@/components/OtterScannerActions#default': default_fc33955082dea31f4b0ec6d0cb077a17,
+  '@/components/OtterInternalMicroOtterPasswordField#default':
+    default_cb5cb21b2c69e8f31646df3e8813d31a,
   '@/components/OtterEnrollment#default': default_c1520f8119081daafc04e2023c3ef070,
   '@/components/OtterScannerListView#default': default_57e1d02951085b75686de79503992134,
   '@/components/OtterReleaseActions#default': default_d2eff891bab6ced06a1d8428d5433c5a,

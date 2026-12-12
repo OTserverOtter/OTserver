@@ -1237,6 +1237,41 @@ export interface OtterScanner {
     | number
     | boolean
     | null;
+  /**
+   * Configure Otter’s embedded PQ-TLS 1.3 Micro-Otter inventory server. Requires a scanner advertising the internal-micro-otter-v1 capability.
+   */
+  internalMicroOtter?: {
+    enabled?: boolean | null;
+    port?: number | null;
+    /**
+     * IPv4 or IPv6 addresses to bind (default 0.0.0.0).
+     */
+    listenAddresses?: string[] | null;
+    /**
+     * CIDR ranges allowed to connect to the embedded Micro-Otter server.
+     */
+    allowedNetworks?: string[] | null;
+    authMode?: ('password' | 'mtls_pq' | 'none') | null;
+    username?: string | null;
+    clientCaPem?: string | null;
+    sections?: {
+      identity?: boolean | null;
+      hardware?: boolean | null;
+      os?: boolean | null;
+      network?: boolean | null;
+      software?: boolean | null;
+      security?: boolean | null;
+    };
+    /**
+     * Optional dot-delimited inventory paths to redact from responses.
+     */
+    excludeFields?: string[] | null;
+  };
+  internalMicroOtterPasswordConfigured?: boolean | null;
+  internalMicroOtterEncryptedPassword?: string | null;
+  internalMicroOtterStatus?: ('disabled' | 'running' | 'error') | null;
+  internalMicroOtterFingerprint?: string | null;
+  internalMicroOtterError?: string | null;
   updatedAt: string;
   createdAt: string;
 }
@@ -1343,7 +1378,6 @@ export interface OtterProfile {
      * Skips EPM discovery and PNIO record reads while keeping DCP enabled.
      */
     disablePnEpm?: boolean | null;
-    allowDcpSource?: boolean | null;
     noS7?: boolean | null;
     noEnip?: boolean | null;
     noIoLink?: boolean | null;
@@ -1352,6 +1386,10 @@ export interface OtterProfile {
     noFox?: boolean | null;
     noDnp3?: boolean | null;
     noIec61850?: boolean | null;
+    /**
+     * Disables safe read-only Modbus TCP FC 0x2B/0x0E and FC 0x11 device identification on TCP/502.
+     */
+    noModbusTcp?: boolean | null;
     noNetbios?: boolean | null;
     noSmb?: boolean | null;
     noRpc?: boolean | null;
@@ -1361,14 +1399,15 @@ export interface OtterProfile {
     noSnmp?: boolean | null;
     noLldp?: boolean | null;
     noCdp?: boolean | null;
-    /**
-     * Disables safe read-only Modbus TCP FC 0x2B/0x0E and FC 0x11 device identification on TCP/502.
-     */
-    noModbusTcp?: boolean | null;
+    allowDcpSource?: boolean | null;
     /**
      * Report the local scanner host’s own operating system, hardware, software, security posture, and network details as a high-quality self-report observation. Requires a scanner supporting self-report-v1 or self-report-v2.
      */
     selfReport?: boolean | null;
+    /**
+     * Query OTserver Micro-Otter host inventory agents over PQ-TLS 1.3 (HTTPS GET /api/v1/all). Requires a scanner advertising the micro-otter-v1 capability and a CA certificate or pinned SHA-256 fingerprint.
+     */
+    microOtter?: boolean | null;
     /**
      * Optional six-octet AMS NetID. Leave empty to derive it from the selected adapter.
      */
@@ -1394,9 +1433,22 @@ export interface OtterProfile {
      */
     opcuaPorts?: number[] | null;
     /**
-     * Query OTserver Micro-Otter host inventory agents over PQ-TLS 1.3 (HTTPS GET /api/v1/all). Requires a scanner advertising the micro-otter-v1 capability and a CA certificate or pinned SHA-256 fingerprint.
+     * Choose which inventory sections Otter’s embedded Micro-Otter collector gathers when Self-report is activated.
      */
-    microOtter?: boolean | null;
+    selfReportConfig?: {
+      sections?: {
+        identity?: boolean | null;
+        hardware?: boolean | null;
+        os?: boolean | null;
+        network?: boolean | null;
+        software?: boolean | null;
+        security?: boolean | null;
+      };
+      /**
+       * Optional dot-delimited inventory paths to redact from self-report output.
+       */
+      excludeFields?: string[] | null;
+    };
     /**
      * TCP port for Micro-Otter HTTPS queries (default 7984).
      */
@@ -2886,6 +2938,33 @@ export interface OtterScannersSelect<T extends boolean = true> {
   passiveBatchReceivedAt?: T;
   passiveAppliedAt?: T;
   passiveUnresolved?: T;
+  internalMicroOtter?:
+    | T
+    | {
+        enabled?: T;
+        port?: T;
+        listenAddresses?: T;
+        allowedNetworks?: T;
+        authMode?: T;
+        username?: T;
+        clientCaPem?: T;
+        sections?:
+          | T
+          | {
+              identity?: T;
+              hardware?: T;
+              os?: T;
+              network?: T;
+              software?: T;
+              security?: T;
+            };
+        excludeFields?: T;
+      };
+  internalMicroOtterPasswordConfigured?: T;
+  internalMicroOtterEncryptedPassword?: T;
+  internalMicroOtterStatus?: T;
+  internalMicroOtterFingerprint?: T;
+  internalMicroOtterError?: T;
   updatedAt?: T;
   createdAt?: T;
 }
@@ -2951,7 +3030,6 @@ export interface OtterProfilesSelect<T extends boolean = true> {
         noArp?: T;
         noProfinet?: T;
         disablePnEpm?: T;
-        allowDcpSource?: T;
         noS7?: T;
         noEnip?: T;
         noIoLink?: T;
@@ -2960,6 +3038,7 @@ export interface OtterProfilesSelect<T extends boolean = true> {
         noFox?: T;
         noDnp3?: T;
         noIec61850?: T;
+        noModbusTcp?: T;
         noNetbios?: T;
         noSmb?: T;
         noRpc?: T;
@@ -2969,13 +3048,28 @@ export interface OtterProfilesSelect<T extends boolean = true> {
         noSnmp?: T;
         noLldp?: T;
         noCdp?: T;
-        noModbusTcp?: T;
+        allowDcpSource?: T;
         selfReport?: T;
+        microOtter?: T;
         adsSourceNetId?: T;
         adsTargetNetIds?: T;
         adsPorts?: T;
         opcuaPorts?: T;
-        microOtter?: T;
+        selfReportConfig?:
+          | T
+          | {
+              sections?:
+                | T
+                | {
+                    identity?: T;
+                    hardware?: T;
+                    os?: T;
+                    network?: T;
+                    software?: T;
+                    security?: T;
+                  };
+              excludeFields?: T;
+            };
         microOtterPort?: T;
         microOtterAuthMode?: T;
         microOtterTargets?: T;

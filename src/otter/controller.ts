@@ -61,6 +61,8 @@ const passiveStatuses = [
   'policyRejected',
 ] as const
 
+const internalMicroOtterStatuses = ['disabled', 'running', 'error'] as const
+
 const scannerReport = (input: Record<string, unknown>) => {
   if (
     input.version !== undefined &&
@@ -180,6 +182,44 @@ const scannerReport = (input: Record<string, unknown>) => {
       : {}),
     ...(typeof input.computerName === 'string' ? { computerName: input.computerName.trim() } : {}),
     ...(networkAdapters ? { networkAdapters } : {}),
+    ...parseInternalMicroOtterReport(input.internalMicroOtter),
+  }
+}
+
+const parseInternalMicroOtterReport = (value: unknown) => {
+  if (value === undefined) return {}
+  if (!value || typeof value !== 'object' || Array.isArray(value))
+    throw new APIError('Scanner internal Micro-Otter status is invalid.', 400)
+  const record = value as Record<string, unknown>
+  if (
+    typeof record.state !== 'string' ||
+    !internalMicroOtterStatuses.includes(
+      record.state as (typeof internalMicroOtterStatuses)[number],
+    )
+  )
+    throw new APIError('Scanner internal Micro-Otter state is invalid.', 400)
+  const fingerprint =
+    typeof record.fingerprint === 'string' && /^[0-9a-fA-F]{64}$/.test(record.fingerprint.trim())
+      ? record.fingerprint.trim().toLowerCase()
+      : record.fingerprint === undefined
+        ? undefined
+        : null
+  if (fingerprint === null)
+    throw new APIError('Scanner internal Micro-Otter fingerprint is invalid.', 400)
+  const errorMessage =
+    typeof record.error === 'string' &&
+    record.error.length <= 512 &&
+    !/[\u0000-\u001f]/.test(record.error)
+      ? record.error.trim()
+      : record.error === undefined
+        ? undefined
+        : null
+  if (errorMessage === null)
+    throw new APIError('Scanner internal Micro-Otter error message is invalid.', 400)
+  return {
+    internalMicroOtterStatus: record.state as (typeof internalMicroOtterStatuses)[number],
+    internalMicroOtterFingerprint: fingerprint ?? null,
+    internalMicroOtterError: errorMessage ?? null,
   }
 }
 
@@ -381,7 +421,39 @@ const runInput = async (
       'Host self-reporting requires an Otter scanner that supports the self-report-v1 or self-report-v2 capability.',
       400,
     )
-  if (configSnapshot.selfReport === false) delete configSnapshot.selfReport
+  if (configSnapshot.selfReport === true) {
+    const sr = configSnapshot.selfReportConfig
+    if (sr && typeof sr === 'object' && !Array.isArray(sr)) {
+      const record = sr as Record<string, unknown>
+      const sections =
+        record.sections && typeof record.sections === 'object' && !Array.isArray(record.sections)
+          ? (record.sections as Record<string, unknown>)
+          : undefined
+      const excludeFields = Array.isArray(record.excludeFields)
+        ? (record.excludeFields as string[])
+        : []
+      const hasCustomSection =
+        sections !== undefined && Object.values(sections).some((v) => v === false)
+      if (!hasCustomSection && excludeFields.length === 0) {
+        delete configSnapshot.selfReportConfig
+      } else {
+        configSnapshot.selfReportConfig = {
+          sections: {
+            identity: sections?.identity !== false,
+            hardware: sections?.hardware !== false,
+            os: sections?.os !== false,
+            network: sections?.network !== false,
+            software: sections?.software !== false,
+            security: sections?.security !== false,
+          },
+          ...(excludeFields.length > 0 ? { excludeFields } : {}),
+        }
+      }
+    }
+  } else {
+    delete configSnapshot.selfReport
+    delete configSnapshot.selfReportConfig
+  }
 
   let runEncryptedCredentials = encryptedCredentials || null
   if (configSnapshot.microOtter === true) {
@@ -1435,8 +1507,13 @@ export const pollOtter: Endpoint['handler'] = async (req) => {
       ...(heartbeatDue || changed ? { lastSeenAt: now.toISOString() } : {}),
     }
     const run = await assignJob(req, refreshed, now)
-    if (!run)
-      return (await pollOtterUpdate(req, refreshed)) || (await passiveIdleResponse(req, refreshed))
+    if (!run) {
+      const update = await pollOtterUpdate(req, refreshed)
+      if (update) return update
+      const idle = await passiveIdleResponse(req, refreshed)
+      const internalMicroOtter = internalMicroOtterPolicyForScanner(refreshed)
+      return internalMicroOtter ? { ...idle, internalMicroOtter } : idle
+    }
     return jobResponse(run, refreshed, req)
   })
   return json(response)
@@ -1831,6 +1908,115 @@ const editOtterCredentials = (current: Record<string, unknown>, data: Record<str
 export const getOtterCredentials: Endpoint['handler'] = async (req) => {
   const profile = await humanOtterProfile(req, String(req.routeParams?.id || ''), false)
   return json(otterCredentialState(profile.encryptedCredentials))
+}
+
+const internalMicroOtterPolicyForScanner = (scanner: Record<string, unknown>) => {
+  const capabilities = Array.isArray(scanner.capabilities) ? scanner.capabilities : []
+  if (!capabilities.includes('internal-micro-otter-v1')) return undefined
+  const cfg =
+    scanner.internalMicroOtter &&
+    typeof scanner.internalMicroOtter === 'object' &&
+    !Array.isArray(scanner.internalMicroOtter)
+      ? (scanner.internalMicroOtter as Record<string, unknown>)
+      : undefined
+  if (!cfg || cfg.enabled !== true) return { enabled: false }
+  const authMode = typeof cfg.authMode === 'string' ? cfg.authMode : 'password'
+  let password: string | undefined
+  if (authMode === 'password') {
+    const encrypted =
+      typeof scanner.internalMicroOtterEncryptedPassword === 'string'
+        ? scanner.internalMicroOtterEncryptedPassword
+        : null
+    if (!encrypted) return { enabled: false }
+    const decrypted = decryptOtterCredentials(encrypted)
+    if (typeof decrypted.password !== 'string' || !decrypted.password.trim()) {
+      return { enabled: false }
+    }
+    password = decrypted.password
+  }
+  const sections =
+    cfg.sections && typeof cfg.sections === 'object' && !Array.isArray(cfg.sections)
+      ? (cfg.sections as Record<string, unknown>)
+      : {}
+  return {
+    enabled: true,
+    port: typeof cfg.port === 'number' ? cfg.port : 7984,
+    listenAddresses:
+      Array.isArray(cfg.listenAddresses) && cfg.listenAddresses.length
+        ? cfg.listenAddresses
+        : ['0.0.0.0'],
+    allowedNetworks:
+      Array.isArray(cfg.allowedNetworks) && cfg.allowedNetworks.length
+        ? cfg.allowedNetworks
+        : ['127.0.0.0/8'],
+    authMode,
+    username:
+      typeof cfg.username === 'string' && cfg.username.trim() ? cfg.username.trim() : 'micro-otter',
+    ...(password ? { password } : {}),
+    ...(authMode === 'mtls_pq' && typeof cfg.clientCaPem === 'string' && cfg.clientCaPem.trim()
+      ? { clientCaPem: cfg.clientCaPem }
+      : {}),
+    sections: {
+      identity: sections.identity !== false,
+      hardware: sections.hardware !== false,
+      os: sections.os !== false,
+      network: sections.network !== false,
+      software: sections.software !== false,
+      security: sections.security !== false,
+    },
+    ...(Array.isArray(cfg.excludeFields) && cfg.excludeFields.length
+      ? { excludeFields: cfg.excludeFields }
+      : {}),
+  }
+}
+
+export const getInternalMicroOtterCredentials: Endpoint['handler'] = async (req) => {
+  const id = String(req.routeParams?.id || '')
+  const scanner = await req.payload.findByID({
+    collection: 'otter-scanners',
+    depth: 0,
+    id,
+    overrideAccess: false,
+    req,
+  })
+  await requireHuman(req, scanner.site, false)
+  return json({ configured: Boolean(scanner.internalMicroOtterPasswordConfigured) })
+}
+
+export const setInternalMicroOtterCredentials: Endpoint['handler'] = async (req) => {
+  await humanOrigin(req)
+  const id = String(req.routeParams?.id || '')
+  const data = await body(req)
+  const result = await inTransaction(req, async () => {
+    const scanner = await req.payload.findByID({
+      collection: 'otter-scanners',
+      depth: 0,
+      id,
+      overrideAccess: false,
+      req,
+    })
+    await requireHuman(req, scanner.site, true)
+    const clear = data.clear === true
+    let encrypted: string | null = null
+    if (!clear) {
+      if (typeof data.password !== 'string' || !data.password.trim() || data.password.length > 512)
+        throw new APIError('Enter a valid non-empty password (at most 512 characters).', 400)
+      encrypted = encryptOtterCredentials({ password: data.password })
+    }
+    await req.payload.update({
+      collection: 'otter-scanners',
+      id: scanner.id,
+      overrideAccess: true,
+      context: { otterScannerUpdate: true },
+      req,
+      data: {
+        internalMicroOtterEncryptedPassword: encrypted,
+        internalMicroOtterPasswordConfigured: Boolean(encrypted),
+      },
+    })
+    return { configured: Boolean(encrypted) }
+  })
+  return json(result)
 }
 
 export const runOtterNow: Endpoint['handler'] = async (req) => {
@@ -2596,6 +2782,41 @@ export const otterEndpoints: Endpoint[] = [
           '200': { description: '{status}' },
           '400': { description: 'Invalid status, message, or importID' },
           '409': { description: 'Lease expired' },
+        },
+      },
+    },
+  },
+  {
+    path: '/otter/v1/scanners/:id/internal-micro-otter-credentials',
+    method: 'get',
+    handler: getInternalMicroOtterCredentials,
+    custom: {
+      openapi: {
+        summary: 'Read internal Micro-Otter password configuration state',
+        description:
+          'Human Otter Config capability with site read access. Returns {configured} without ever returning the stored password.',
+        ...human,
+        parameters: [{ ...idParam, description: 'Scanner ID' }],
+        responses: {
+          '200': { description: '{configured: boolean}' },
+        },
+      },
+    },
+  },
+  {
+    path: '/otter/v1/scanners/:id/internal-micro-otter-credentials',
+    method: 'post',
+    handler: setInternalMicroOtterCredentials,
+    custom: {
+      openapi: {
+        summary: 'Set or clear the encrypted internal Micro-Otter password',
+        description:
+          'Human Otter Config capability with same-origin browser check and site write access. Encrypts and stores (or clears) the write-only password pushed to this scanner’s embedded Micro-Otter agent.',
+        ...human,
+        parameters: [{ ...idParam, description: 'Scanner ID' }],
+        responses: {
+          '200': { description: '{configured: boolean}' },
+          '400': { description: 'Invalid password' },
         },
       },
     },

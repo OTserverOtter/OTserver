@@ -1,4 +1,5 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto'
+import { isIP } from 'node:net'
 import { APIError, type AuthStrategy, type PayloadRequest, type TypedUser } from 'payload'
 import { getAuthorization, relationshipID } from '../access/authorization'
 
@@ -138,6 +139,7 @@ const configKeys = new Set([
   'noCdp',
   'noModbusTcp',
   'selfReport',
+  'selfReportConfig',
   'microOtter',
   'microOtterPort',
   'microOtterAuthMode',
@@ -196,6 +198,160 @@ const isAdsNetId = (value: unknown): value is string => {
   )
 }
 
+const selfReportSectionKeys = [
+  'identity',
+  'hardware',
+  'os',
+  'network',
+  'software',
+  'security',
+] as const
+
+const isValidDotPath = (value: unknown): value is string => {
+  if (typeof value !== 'string' || !value || value.length > 256) return false
+  return value.split('.').every((segment) => segment.length > 0 && segment.trim() === segment)
+}
+
+const isValidCidr = (value: unknown): value is string => {
+  if (typeof value !== 'string' || value.length > 64) return false
+  const parts = value.split('/')
+  if (parts.length !== 2) return false
+  const [ip, prefixStr] = parts
+  const family = isIP(ip)
+  if (!family || !/^\d{1,3}$/.test(prefixStr)) return false
+  const prefix = Number(prefixStr)
+  return family === 4 ? prefix >= 0 && prefix <= 32 : prefix >= 0 && prefix <= 128
+}
+
+const validateSelfReportSections = (sections: unknown, label: string) => {
+  if (!sections || typeof sections !== 'object' || Array.isArray(sections))
+    throw new APIError(`${label} sections must be an object.`, 400)
+  const record = sections as Record<string, unknown>
+  const allowed = new Set<string>(selfReportSectionKeys)
+  for (const [key, value] of Object.entries(record)) {
+    if (!allowed.has(key)) throw new APIError(`Unsupported ${label} section: ${key}.`, 400)
+    if (typeof value !== 'boolean')
+      throw new APIError(`${label} section ${key} must be a boolean.`, 400)
+  }
+}
+
+const validateExcludeFields = (fields: unknown, label: string) => {
+  if (!Array.isArray(fields) || fields.length > 128)
+    throw new APIError(`${label} exclude fields must be a list of at most 128 dot-paths.`, 400)
+  if (fields.some((entry) => !isValidDotPath(entry)))
+    throw new APIError(
+      `${label} exclude fields must be non-empty dot-delimited field paths without whitespace.`,
+      400,
+    )
+}
+
+export const validateSelfReportConfig = (input: unknown) => {
+  if (!input || typeof input !== 'object' || Array.isArray(input))
+    throw new APIError('Self-report configuration must be an object.', 400)
+  const record = input as Record<string, unknown>
+  const allowed = new Set(['sections', 'excludeFields'])
+  const unknown = Object.keys(record).find((key) => !allowed.has(key))
+  if (unknown) throw new APIError(`Unsupported self-report configuration option: ${unknown}.`, 400)
+  if (record.sections !== undefined) validateSelfReportSections(record.sections, 'Self-report')
+  if (record.excludeFields !== undefined) validateExcludeFields(record.excludeFields, 'Self-report')
+}
+
+export const validateInternalMicroOtterConfig = (input: unknown) => {
+  if (!input || typeof input !== 'object' || Array.isArray(input))
+    throw new APIError('Internal Micro-Otter configuration must be an object.', 400)
+  const record = input as Record<string, unknown>
+  const allowed = new Set([
+    'enabled',
+    'port',
+    'listenAddresses',
+    'allowedNetworks',
+    'authMode',
+    'username',
+    'clientCaPem',
+    'sections',
+    'excludeFields',
+  ])
+  const unknown = Object.keys(record).find((key) => !allowed.has(key))
+  if (unknown)
+    throw new APIError(`Unsupported internal Micro-Otter configuration option: ${unknown}.`, 400)
+  if (record.enabled !== undefined && typeof record.enabled !== 'boolean')
+    throw new APIError('Internal Micro-Otter enabled must be a boolean.', 400)
+  if (
+    record.port !== undefined &&
+    (!Number.isInteger(record.port) ||
+      (record.port as number) < 1 ||
+      (record.port as number) > 65535)
+  )
+    throw new APIError('Internal Micro-Otter port must be an integer from 1 to 65535.', 400)
+  if (record.listenAddresses !== undefined) {
+    if (
+      !Array.isArray(record.listenAddresses) ||
+      record.listenAddresses.length === 0 ||
+      record.listenAddresses.length > 16 ||
+      record.listenAddresses.some((addr) => typeof addr !== 'string' || isIP(addr) === 0)
+    )
+      throw new APIError(
+        'Internal Micro-Otter listen addresses must contain 1 to 16 valid IPv4 or IPv6 addresses.',
+        400,
+      )
+  }
+  if (record.allowedNetworks !== undefined) {
+    if (
+      !Array.isArray(record.allowedNetworks) ||
+      record.allowedNetworks.length === 0 ||
+      record.allowedNetworks.length > 64 ||
+      record.allowedNetworks.some((cidr) => !isValidCidr(cidr))
+    )
+      throw new APIError(
+        'Internal Micro-Otter allowed networks must contain 1 to 64 valid CIDR ranges.',
+        400,
+      )
+  }
+  if (
+    record.authMode !== undefined &&
+    (typeof record.authMode !== 'string' || !microOtterAuthModes.has(record.authMode))
+  )
+    throw new APIError(
+      'Internal Micro-Otter authentication mode must be none, password, or mtls_pq.',
+      400,
+    )
+  if (
+    record.username !== undefined &&
+    (typeof record.username !== 'string' || !record.username.trim() || record.username.length > 128)
+  )
+    throw new APIError(
+      'Internal Micro-Otter username must be non-empty text of at most 128 characters.',
+      400,
+    )
+  if (record.clientCaPem !== undefined && record.clientCaPem !== null) {
+    if (
+      typeof record.clientCaPem !== 'string' ||
+      Buffer.byteLength(record.clientCaPem, 'utf8') > 65_536
+    )
+      throw new APIError(
+        'Internal Micro-Otter client CA PEM must be text of at most 65,536 bytes.',
+        400,
+      )
+    if (record.clientCaPem.trim() && !isPemCertificate(record.clientCaPem))
+      throw new APIError(
+        'Internal Micro-Otter client CA PEM must contain a valid PEM certificate block.',
+        400,
+      )
+  }
+  if (record.enabled === true && record.authMode === 'mtls_pq') {
+    if (typeof record.clientCaPem !== 'string' || !record.clientCaPem.trim())
+      throw new APIError(
+        'Internal Micro-Otter Mutual PQ-TLS mode requires a client CA certificate (PEM).',
+        400,
+      )
+  }
+  if (record.sections !== undefined)
+    validateSelfReportSections(record.sections, 'Internal Micro-Otter')
+  if (record.excludeFields !== undefined)
+    validateExcludeFields(record.excludeFields, 'Internal Micro-Otter')
+  return structuredClone(record)
+}
+
 export const validateOtterConfiguration = (input: unknown) => {
   if (!input || typeof input !== 'object' || Array.isArray(input))
     throw new APIError('Otter configuration must be an object.', 400)
@@ -241,6 +397,7 @@ export const validateOtterConfiguration = (input: unknown) => {
     if (config[key] !== undefined && typeof config[key] !== 'boolean')
       throw new APIError(`${key} must be a boolean.`, 400)
   }
+  if (config.selfReportConfig !== undefined) validateSelfReportConfig(config.selfReportConfig)
   if (
     config.microOtterPort !== undefined &&
     (!Number.isInteger(config.microOtterPort) ||

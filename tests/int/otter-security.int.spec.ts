@@ -149,6 +149,7 @@ describe('Otter security and scheduling boundaries', () => {
       fields.flatMap((field) => [
         ...('name' in field ? [field.name] : []),
         ...('fields' in field ? fieldNames(field.fields) : []),
+        ...('tabs' in field ? field.tabs.flatMap((tab) => fieldNames(tab.fields)) : []),
       ])
     const managed = ['output', 'serverUrl', 'apiKey']
     const encrypted = [

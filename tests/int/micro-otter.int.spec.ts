@@ -1,5 +1,11 @@
 import { randomUUID } from 'node:crypto'
 import { describe, expect, it } from 'vitest'
+import { OtterProfiles } from '../../src/collections/Otter'
+import {
+  validateInternalMicroOtterConfig,
+  validateOtterConfiguration,
+  validateSelfReportConfig,
+} from '../../src/otter/security'
 
 import {
   extractMicroOtterInventory,
@@ -249,5 +255,94 @@ describe('Micro-Otter inventory-v1 validator and mapper', () => {
     ).toMatchObject({
       operatingSystemVersion: '100',
     })
+  })
+
+  it('validates internal Micro-Otter server and self-report collector configurations', () => {
+    expect(
+      validateInternalMicroOtterConfig({
+        enabled: true,
+        port: 7984,
+        listenAddresses: ['0.0.0.0'],
+        allowedNetworks: ['127.0.0.0/8', '192.168.1.0/24'],
+        authMode: 'password',
+        username: 'micro-otter',
+        sections: {
+          identity: true,
+          hardware: true,
+          os: true,
+          network: true,
+          software: false,
+          security: true,
+        },
+        excludeFields: ['hardware.serial_number'],
+      }),
+    ).toMatchObject({ enabled: true, port: 7984, authMode: 'password' })
+
+    expect(() => validateInternalMicroOtterConfig({ enabled: true, authMode: 'mtls_pq' })).toThrow(
+      /client CA certificate/i,
+    )
+
+    expect(() => validateInternalMicroOtterConfig({ allowedNetworks: ['not-a-cidr'] })).toThrow(
+      /CIDR/i,
+    )
+
+    expect(() => validateSelfReportConfig({ excludeFields: ['bad..path'] })).toThrow(
+      /dot-delimited/i,
+    )
+
+    expect(
+      validateOtterConfiguration({
+        targets: ['192.168.1.0/24'],
+        selfReport: true,
+        selfReportConfig: {
+          sections: { software: false },
+          excludeFields: ['hardware.serial_number'],
+        },
+      }),
+    ).toMatchObject({ selfReport: true })
+  })
+
+  it('separates Otter configuration tabs into Protocols & Features and Protocol Configuration', () => {
+    const configGroup = OtterProfiles.fields.find(
+      (field) => 'name' in field && field.name === 'configuration',
+    )
+    expect(configGroup && configGroup.type === 'group').toBe(true)
+    const tabsField =
+      configGroup && configGroup.type === 'group'
+        ? configGroup.fields.find((field) => field.type === 'tabs')
+        : undefined
+    expect(tabsField && tabsField.type === 'tabs').toBe(true)
+    const tabs = tabsField && tabsField.type === 'tabs' ? tabsField.tabs : []
+    expect(tabs.map((tab) => tab.label)).toEqual([
+      'General',
+      'Protocols & Features',
+      'Protocol Configuration',
+    ])
+
+    const protocolsTab = tabs[1]
+    const sectionLabels = protocolsTab.fields
+      .filter((field) => field.type === 'collapsible')
+      .map((field) => field.label)
+    expect(sectionLabels).toEqual(['Disable protocols', 'Activate features'])
+
+    const activateSection = protocolsTab.fields.find(
+      (field) => field.type === 'collapsible' && field.label === 'Activate features',
+    )
+    const activateNames =
+      activateSection && activateSection.type === 'collapsible'
+        ? activateSection.fields.map((field) => ('name' in field ? field.name : ''))
+        : []
+    expect(activateNames).toEqual(['allowDcpSource', 'selfReport', 'microOtter'])
+
+    const protocolConfigTab = tabs[2]
+    const configSectionLabels = protocolConfigTab.fields
+      .filter((field) => field.type === 'collapsible')
+      .map((field) => field.label)
+    expect(configSectionLabels).toEqual([
+      'Beckhoff ADS',
+      'OPC UA',
+      'Self-report (Internal Micro-Otter collector)',
+      'Micro-Otter host inventory',
+    ])
   })
 })
