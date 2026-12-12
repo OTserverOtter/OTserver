@@ -372,6 +372,13 @@ describe.skipIf(!process.env.OTTER_CLIENT_BIN)('Rust controller interoperability
             })
             expect(selfObservations.totalDocs).toBeGreaterThanOrEqual(1)
             expect(selfObservations.docs[0].quality).toBe('high')
+            expect(selfObservations.docs[0].raw).toMatchObject({
+              microOtterInventory: {
+                schema: 'micro-otter.inventory',
+                schema_version: 1,
+                agent: { id: expect.any(String), version: expect.any(String) },
+              },
+            })
           }
           await new Promise<void>((done) => {
             client!.once('close', () => done())

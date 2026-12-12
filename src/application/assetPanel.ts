@@ -1,7 +1,14 @@
 import type { Payload, TypedUser } from 'payload'
 import type { Asset } from '../payload-types'
 import { assetHistoryScope } from '../identity/relationships'
+import { extractMicroOtterInventory, type MicroOtterInventoryV1 } from '../importers/microOtter'
 import { loadAssetVulnerabilityReviews } from '../vulnerabilities/reviews'
+
+export type AssetHostInventory = {
+  inventory: MicroOtterInventoryV1
+  observedAt: string
+  source: string
+}
 
 export const loadAssetPanel = async ({
   asset,
@@ -68,6 +75,7 @@ export const loadAssetPanel = async ({
     vulnerabilityReviews,
     endpointCount,
     portObservations,
+    hostInventoryObservations,
     loadedSite,
     loadedAssetClass,
   ] = await Promise.all([
@@ -131,9 +139,34 @@ export const loadAssetPanel = async ({
           where: { asset: { equals: asset.id } },
         })
       : Promise.resolve(null),
+    payload.find({
+      collection: 'asset-observations',
+      depth: 0,
+      limit: 10,
+      overrideAccess: false,
+      select: { observedAt: true, raw: true, source: true },
+      sort: '-observedAt',
+      user,
+      where: {
+        and: [historyScope.observations, { source: { in: ['micro-otter', 'self-report'] } }],
+      },
+    }),
     siteRequest,
     assetClassRequest,
   ])
+
+  let hostInventory: AssetHostInventory | undefined
+  for (const observation of hostInventoryObservations.docs) {
+    const inventory = extractMicroOtterInventory(observation.raw)
+    if (inventory) {
+      hostInventory = {
+        inventory,
+        observedAt: observation.observedAt,
+        source: observation.source,
+      }
+      break
+    }
+  }
 
   return {
     definitions,
@@ -145,6 +178,7 @@ export const loadAssetPanel = async ({
     resolvedVulnerabilities: vulnerabilityReviews.resolved,
     endpointCount,
     portObservations,
+    hostInventory,
     loadedSite,
     loadedAssetClass,
     historyScopeTruncated: historyScope.truncated,

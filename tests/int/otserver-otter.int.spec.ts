@@ -10,6 +10,8 @@ import { getPayload, handleEndpoints, type Payload } from 'payload'
 import { ensureAssetClass } from '../../src/collections/AssetClasses'
 import { ensureAdminRole } from '../../src/collections/UserRoles'
 import { parseOTserverOtter } from '../../src/importers/otserverOtter'
+import { validateMicroOtterInventoryV1 } from '../../src/importers/microOtter'
+import { loadAssetPanel } from '../../src/application/assetPanel'
 
 const randomMAC = () =>
   `02:${randomBytes(5).toString('hex').toUpperCase().match(/.{2}/g)?.join(':')}`
@@ -2070,6 +2072,515 @@ describe('OTserver Otter importer', () => {
           where: { import: { equals: id } },
         })
         await payload.delete({ collection: 'asset-imports', id })
+      }
+      const assets = await payload.find({
+        collection: 'assets',
+        depth: 0,
+        pagination: false,
+        where: { site: { equals: site.id } },
+      })
+      for (const asset of assets.docs) await payload.delete({ collection: 'assets', id: asset.id })
+      await payload.delete({ collection: 'sites', id: site.id })
+      await payload.delete({ collection: 'users', id: admin.id })
+    }
+  })
+
+  it('validates and imports Micro-Otter inventory-v1 observations and self-report-v2 against the canonical schema', async () => {
+    const payload = await getPayload({ config })
+    const admin = await payload.create({
+      collection: 'users',
+      data: {
+        email: `micro-otter-import-${randomUUID()}@example.test`,
+        name: 'Micro-Otter import admin',
+        password: randomUUID(),
+        role: (await ensureAdminRole(payload)).id,
+      },
+    })
+    const site = await payload.create({
+      collection: 'sites',
+      data: { name: `Micro-Otter site ${randomUUID()}`, type: await siteTypeID(payload) },
+      overrideAccess: false,
+      user: admin,
+    })
+    const primaryMAC = randomMAC()
+    const secondaryMAC = randomMAC()
+    const selfMAC = randomMAC()
+    const observedAt = '2026-12-12T10:00:00Z'
+    const agentID = randomUUID()
+    const smbiosUUID = randomUUID()
+
+    const microOtterDoc = {
+      schema: 'micro-otter.inventory' as const,
+      schema_version: 1 as const,
+      agent: { version: '0.2.0', id: agentID },
+      identity: {
+        hostname: 'hmi-station-01',
+        fqdn: 'hmi-station-01.plant.local',
+        manufacturer: 'Siemens AG',
+        model: 'SIMATIC IPC647E',
+        serial_number: 'SMBIOS-HMI-9001',
+        smbios_uuid: smbiosUUID,
+        sku: '6AG4112-3GM10-0XX0',
+        asset_tag: 'PLANT-HMI-01',
+        asset_type: 'workstation',
+        virtualized: false,
+      },
+      hardware: {
+        cpu: {
+          manufacturer: 'Intel',
+          model: 'Xeon W-1270E',
+          architecture: 'x86_64',
+          cores: 8,
+          threads: 16,
+        },
+        memory_bytes: 34_359_738_368,
+        memory_modules: [
+          {
+            capacity_bytes: 17_179_869_184,
+            manufacturer: 'Samsung',
+            part_number: 'M378A2K43DB1',
+            speed_mhz: 3200,
+            type: 'DDR4',
+          },
+        ],
+        motherboard: { manufacturer: 'Siemens AG', model: 'IPC647E-MB' },
+        bios: {
+          manufacturer: 'American Megatrends',
+          version: 'V27.01.05',
+          release_date: '2025-09-01',
+        },
+        storage: [
+          {
+            device: '/dev/nvme0n1',
+            manufacturer: 'Samsung',
+            model: 'PM9A3',
+            type: 'nvme',
+            capacity_bytes: 512_110_190_592,
+          },
+        ],
+        graphics: [{ manufacturer: 'Intel', model: 'UHD Graphics P630' }],
+        tpm: { present: true, enabled: true, version: '2.0', manufacturer: 'Infineon' },
+      },
+      os: {
+        family: 'linux' as const,
+        name: 'Ubuntu 24.04.1 LTS',
+        distribution: 'ubuntu',
+        edition: 'Server',
+        version: '24.04.1',
+        kernel_version: '6.8.0-49-generic',
+        architecture: 'x86_64',
+        install_date: '2025-01-15T08:00:00Z',
+        last_boot_time: '2026-12-01T06:30:00Z',
+      },
+      network: {
+        interfaces: [
+          {
+            name: 'eno1',
+            description: 'Control LAN',
+            type: 'ethernet',
+            mac: primaryMAC.toLowerCase(),
+            addresses: [{ ip: '192.0.2.80', prefix: 24 }],
+            status: 'up',
+            virtual: false,
+            speed_mbps: 1000,
+            vlan_id: 20,
+          },
+          {
+            name: 'eno2',
+            description: 'Backup LAN',
+            type: 'ethernet',
+            mac: secondaryMAC.toLowerCase(),
+            addresses: [{ ip: '198.51.100.80', prefix: 24 }],
+            status: 'up',
+            virtual: false,
+            speed_mbps: 1000,
+          },
+        ],
+        default_gateways: ['192.0.2.1'],
+        dns_servers: ['192.0.2.53'],
+      },
+      software: [
+        {
+          name: 'openssl',
+          version: '3.0.13-0ubuntu3.4',
+          vendor: 'Canonical',
+          package_id: 'openssl',
+          manager: 'dpkg',
+          architecture: 'amd64',
+          scope: 'system',
+          purl: 'pkg:deb/ubuntu/openssl@3.0.13-0ubuntu3.4?arch=amd64',
+        },
+        {
+          name: 'scada-hmi-runtime',
+          version: '4.2.1',
+          vendor: 'Plant Systems',
+          manager: 'dpkg',
+          architecture: 'amd64',
+          scope: 'system',
+        },
+      ],
+      security: {
+        secure_boot: true,
+        tpm: { present: true, enabled: true, version: '2.0', manufacturer: 'Infineon' },
+        firewall: { enabled: true, status: 'active', profiles: ['default'] },
+        disk_encryption: { enabled: true, status: 'luks2', volumes: ['/dev/nvme0n1p3'] },
+        security_software: [
+          {
+            name: 'ClamAV',
+            type: 'antivirus',
+            vendor: 'Cisco',
+            version: '1.0.7',
+            enabled: true,
+            up_to_date: true,
+            status: 'active',
+          },
+        ],
+        os_updates: {
+          last_checked: '2026-12-12T06:00:00Z',
+          pending_count: 2,
+          installed_count: 412,
+        },
+      },
+      custom: { line: 'Packaging-2', cell: 'Cell-B' },
+      overrides: { 'identity.asset_tag': { source: 'static' as const } },
+      status: {
+        identity: 'ok' as const,
+        hardware: 'ok' as const,
+        os: 'ok' as const,
+        network: 'ok' as const,
+        software: 'ok' as const,
+        security: 'ok' as const,
+        custom: 'ok' as const,
+      },
+    }
+
+    // Validate against the canonical Micro-Otter schema via nested submodule.
+    const ajv = new Ajv2020({
+      allErrors: true,
+      allowUnionTypes: true,
+      strict: true,
+      strictRequired: false,
+    })
+    addFormats(ajv)
+    const microOtterSchema = JSON.parse(
+      await readFile('otserver-otter/micro-otter/contracts/inventory-v1.schema.json', 'utf8'),
+    )
+    const validateCanonicalMicroOtter = ajv.compile(microOtterSchema)
+    expect(validateCanonicalMicroOtter(microOtterDoc)).toBe(true)
+    expect(validateMicroOtterInventoryV1(microOtterDoc)).toMatchObject({ valid: true })
+
+    // Runtime validator must reject schema-invalid documents identically.
+    for (const invalidDoc of [
+      { ...microOtterDoc, schema_version: 2 },
+      { ...microOtterDoc, unexpected_field: true },
+      { ...microOtterDoc, agent: { version: '0.2.0', id: 'not-a-uuid' } },
+      { ...microOtterDoc, os: { ...microOtterDoc.os, family: 'macos' } },
+      { ...microOtterDoc, software: [{ name: '' }] },
+      {
+        ...microOtterDoc,
+        network: { interfaces: [{ name: 'eth0', vlan_id: 5000 }] },
+      },
+    ]) {
+      expect(validateCanonicalMicroOtter(invalidDoc)).toBe(false)
+      expect(validateMicroOtterInventoryV1(invalidDoc).valid).toBe(false)
+    }
+
+    const selfReportV2Doc = {
+      schema: 'micro-otter.inventory' as const,
+      schema_version: 1 as const,
+      agent: { version: '0.21.0', id: randomUUID() },
+      identity: {
+        hostname: 'otter-scanner-v2',
+        fqdn: 'otter-scanner-v2.plant.local',
+        manufacturer: 'Dell Inc.',
+        model: 'OptiPlex 7010',
+        serial_number: 'SMBIOS-SCAN-02',
+        hypervisor: 'KVM',
+      },
+      os: {
+        family: 'linux' as const,
+        name: 'Debian GNU/Linux 12 (bookworm)',
+        distribution: 'debian',
+        version: '12',
+        kernel_version: '6.1.0',
+        architecture: 'x86_64',
+      },
+      software: [{ name: 'otserver-otter', version: '0.21.0', manager: 'dpkg' }],
+    }
+    expect(validateCanonicalMicroOtter(selfReportV2Doc)).toBe(true)
+
+    const scanExport = {
+      format: 'otserver-scan',
+      schemaVersion: 2,
+      scanner: { name: 'OTserver Otter', version: '0.21.0' },
+      scan: {
+        id: randomUUID(),
+        startedAt: observedAt,
+        finishedAt: '2026-12-12T10:00:10Z',
+        targets: ['192.0.2.0/24'],
+        interface: {
+          id: 'eth0',
+          name: 'eth0',
+          macAddress: selfMAC,
+          addresses: ['192.0.2.50/24'],
+        },
+      },
+      devices: [
+        {
+          macAddress: primaryMAC,
+          macAddresses: [primaryMAC, secondaryMAC],
+          ipAddresses: ['192.0.2.80', '198.51.100.80'],
+          interfaces: [
+            {
+              key: 'micro-otter:eno1',
+              source: 'micro-otter',
+              name: 'eno1',
+              description: 'Control LAN',
+              macAddress: primaryMAC,
+              ipAddresses: ['192.0.2.80'],
+              operStatus: 'up',
+              speed: 1_000_000_000,
+            },
+          ],
+          ports: [{ key: 'tcp:7984', source: 'micro-otter' }],
+          observations: [
+            {
+              source: 'arp',
+              observedAt: '2026-12-12T09:59:59Z',
+              ipAddress: '192.0.2.80',
+              macAddress: primaryMAC,
+              fields: {
+                macAddress: primaryMAC,
+                operatingSystem: 'Low-confidence OS guess',
+                osAccuracy: 40,
+                protocols: ['other'],
+                vendor: 'ARP OUI Vendor',
+              },
+              raw: { ouiVendor: 'ARP OUI Vendor' },
+              warnings: [],
+            },
+            {
+              source: 'micro-otter',
+              observedAt,
+              ipAddress: '192.0.2.80',
+              macAddress: primaryMAC,
+              fields: {
+                ipAddress: '192.0.2.80',
+                macAddress: primaryMAC,
+                lastSeen: observedAt,
+                protocols: ['micro-otter'],
+              },
+              raw: {
+                observationId: randomUUID(),
+                subject: { kind: 'device', macAddress: primaryMAC },
+                endpoint: 'https://192.0.2.80:7984/api/v1/all',
+                port: 7984,
+                authMode: 'mtls_pq',
+                trustMode: 'ca',
+                listeners: [{ address: '192.0.2.80', transport: 'tcp', port: 7984 }],
+                microOtterInventory: microOtterDoc,
+              },
+              warnings: [],
+            },
+          ],
+        },
+        {
+          macAddress: selfMAC,
+          macAddresses: [selfMAC],
+          ipAddresses: ['192.0.2.50'],
+          interfaces: [
+            {
+              key: 'self-report:eth0',
+              source: 'self-report',
+              name: 'eth0',
+              macAddress: selfMAC,
+              ipAddresses: ['192.0.2.50'],
+              operStatus: 'up',
+            },
+          ],
+          ports: [],
+          observations: [
+            {
+              source: 'self-report',
+              observedAt,
+              ipAddress: '192.0.2.50',
+              macAddress: selfMAC,
+              fields: {
+                ipAddress: '192.0.2.50',
+                macAddress: selfMAC,
+                localTimeZone: 'Europe/Berlin',
+                lastSeen: observedAt,
+                protocols: ['self-report'],
+              },
+              raw: {
+                observationId: randomUUID(),
+                subject: { kind: 'device', macAddress: selfMAC },
+                architecture: 'x86_64',
+                microOtterInventory: selfReportV2Doc,
+              },
+              warnings: [],
+            },
+          ],
+        },
+      ],
+      links: [],
+      unresolved: [],
+      warnings: [],
+      errors: [],
+    }
+
+    const validateScanSchema = ajv.compile(
+      JSON.parse(await readFile('otserver-otter/contracts/otserver-scan-v2.schema.json', 'utf8')),
+    )
+    expect(validateScanSchema(scanExport)).toBe(true)
+
+    // Missing or malformed microOtterInventory must fail closed.
+    const missingInventory = structuredClone(scanExport)
+    delete (missingInventory.devices[0].observations[1].raw as Record<string, unknown>)
+      .microOtterInventory
+    expect(() => parseOTserverOtter(JSON.stringify(missingInventory))).toThrow(
+      /microOtterInventory is required/i,
+    )
+
+    const malformedInventory = structuredClone(scanExport)
+    ;(
+      malformedInventory.devices[0].observations[1].raw as Record<string, unknown>
+    ).microOtterInventory = { schema: 'micro-otter.inventory', schema_version: 99 }
+    expect(() => parseOTserverOtter(JSON.stringify(malformedInventory))).toThrow(
+      /microOtterInventory is invalid/i,
+    )
+
+    const secretLeak = structuredClone(scanExport)
+    ;(
+      secretLeak.devices[0].observations[1].raw as {
+        microOtterInventory: { custom: Record<string, unknown> }
+      }
+    ).microOtterInventory.custom.db_password = 'leaked'
+    expect(() => parseOTserverOtter(JSON.stringify(secretLeak))).toThrow(/secret-like field/i)
+
+    let importID: string | undefined
+    try {
+      const payloadData = Buffer.from(JSON.stringify(scanExport))
+      const imported = await payload.create({
+        collection: 'asset-imports',
+        data: {
+          site: site.id,
+          source: 'otserver-otter',
+          sourceVersion: '0.21.0',
+          status: 'pending',
+        },
+        file: {
+          data: payloadData,
+          mimetype: 'application/json',
+          name: 'micro-otter.json',
+          size: payloadData.length,
+        },
+        overrideAccess: false,
+        user: admin,
+      })
+      importID = imported.id
+      expect(imported).toMatchObject({ status: 'completed', createdAssets: 2, updatedAssets: 0 })
+
+      const assets = await payload.find({
+        collection: 'assets',
+        depth: 0,
+        pagination: false,
+        where: { site: { equals: site.id } },
+      })
+      expect(assets.docs).toHaveLength(2)
+      const hmi = assets.docs.find((asset) => asset.macAddress === primaryMAC)!
+      expect(hmi).toMatchObject({
+        endpointProtection: 'ClamAV (1.0.7, enabled, up to date, active)',
+        firmwareVersion: 'V27.01.05',
+        gatewayAddress: '192.0.2.1',
+        hostname: 'hmi-station-01.plant.local',
+        ipAddress: '192.0.2.80',
+        model: 'SIMATIC IPC647E',
+        name: 'hmi-station-01',
+        networkMask: '255.255.255.0',
+        operatingSystem: 'Ubuntu 24.04.1 LTS',
+        operatingSystemVendor: 'Canonical',
+        operatingSystemVersion: '24.04.1 (Linux 6.8.0-49-generic)',
+        osAccuracy: 100,
+        partNumber: '6AG4112-3GM10-0XX0',
+        protocols: expect.arrayContaining(['other', 'micro-otter']),
+        serialNumber: 'SMBIOS-HMI-9001',
+        status: 'online',
+        vendor: 'Siemens AG',
+      })
+      expect(hmi.networkMACs?.map(({ address }) => address).sort()).toEqual(
+        [primaryMAC, secondaryMAC].sort(),
+      )
+      expect(hmi.fieldProvenance).toMatchObject({
+        hostname: { quality: 'high', source: 'micro-otter' },
+        operatingSystem: { quality: 'high', source: 'micro-otter' },
+        vendor: { quality: 'high', source: 'micro-otter' },
+      })
+
+      // SMBIOS serial must remain descriptive and never auto-mint an asset-identifier key.
+      const identifiers = await payload.find({
+        collection: 'asset-identifiers',
+        depth: 0,
+        where: { asset: { equals: hmi.id } },
+      })
+      expect(identifiers.totalDocs).toBe(0)
+
+      // Asset panel must surface the validated Micro-Otter host inventory snapshot.
+      const hmiPanel = await loadAssetPanel({
+        asset: hmi,
+        payload,
+        user: admin,
+        historyPage: 1,
+        discoveryPage: 1,
+        topologyPage: 1,
+        pageSize: 50,
+      })
+      expect(hmiPanel.hostInventory).toMatchObject({
+        source: 'micro-otter',
+        inventory: {
+          schema: 'micro-otter.inventory',
+          agent: { id: agentID, version: '0.2.0' },
+          software: expect.arrayContaining([expect.objectContaining({ name: 'openssl' })]),
+          security: expect.objectContaining({ secure_boot: true }),
+        },
+      })
+
+      const scannerHost = assets.docs.find((asset) => asset.macAddress === selfMAC)!
+      expect(scannerHost).toMatchObject({
+        hostname: 'otter-scanner-v2.plant.local',
+        hypervisor: 'KVM',
+        localTimeZone: 'Europe/Berlin',
+        model: 'OptiPlex 7010',
+        name: 'otter-scanner-v2',
+        operatingSystem: 'Debian GNU/Linux 12 (bookworm)',
+        operatingSystemVendor: 'Debian',
+        protocols: ['self-report'],
+        serialNumber: 'SMBIOS-SCAN-02',
+        vendor: 'Dell Inc.',
+      })
+      const scannerPanel = await loadAssetPanel({
+        asset: scannerHost,
+        payload,
+        user: admin,
+        historyPage: 1,
+        discoveryPage: 1,
+        topologyPage: 1,
+        pageSize: 50,
+      })
+      expect(scannerPanel.hostInventory).toMatchObject({
+        source: 'self-report',
+        inventory: {
+          software: [expect.objectContaining({ name: 'otserver-otter', version: '0.21.0' })],
+        },
+      })
+    } finally {
+      if (importID) {
+        await payload.delete({
+          collection: 'asset-observations',
+          overrideAccess: true,
+          where: { import: { equals: importID } },
+        })
+        await payload.delete({ collection: 'asset-imports', id: importID })
       }
       const assets = await payload.find({
         collection: 'assets',

@@ -3329,4 +3329,313 @@ describe('Otter management controller', () => {
         .catch(() => {})
     }
   })
+
+  it('gates Micro-Otter runs on micro-otter-v1 capability, manages encrypted Micro-Otter credentials without leaking secrets, and strips disabled Micro-Otter config', async () => {
+    const oldURL = process.env.OTSERVER_PUBLIC_URL
+    const oldKey = process.env.OTSERVER_OTTER_ENCRYPTION_KEY
+    process.env.OTSERVER_PUBLIC_URL = 'https://otserver.example'
+    process.env.OTSERVER_OTTER_ENCRYPTION_KEY = 'a'.repeat(64)
+
+    const site = await payload.create({
+      collection: 'sites',
+      data: { name: `Micro-Otter mgmt ${randomUUID()}`, type: await siteTypeID(payload) },
+    })
+    const admin = await payload.create({
+      collection: 'users',
+      data: {
+        email: `micro-otter-mgmt-${randomUUID()}@example.test`,
+        name: 'Micro-Otter mgmt admin',
+        password: 'AdminPassword123!',
+        role: (await ensureAdminRole(payload)).id,
+      },
+    })
+    const login = await payload.login({
+      collection: 'users',
+      data: { email: admin.email, password: 'AdminPassword123!' },
+    })
+    const scanner = await payload.create({
+      collection: 'otter-scanners',
+      data: {
+        name: 'Micro-Otter capability scanner',
+        site: site.id,
+        enabled: true,
+        version: '0.21.0',
+        capabilities: ['scan-v2', 'controller-v1', 'self-report-v1'],
+      },
+      overrideAccess: true,
+    })
+    const testCaPem = '-----BEGIN CERTIFICATE-----\nMIIBMICROOTTERCA\n-----END CERTIFICATE-----'
+    const testClientCert = '-----BEGIN CERTIFICATE-----\nMIIBCLIENTCERT\n-----END CERTIFICATE-----'
+    const testClientKey =
+      '-----BEGIN PRIVATE KEY-----\nSUPER-SECRET-MLDSA-KEY-MATERIAL\n-----END PRIVATE KEY-----'
+    const testFingerprint = 'b'.repeat(64)
+
+    const profile = await payload.create({
+      collection: 'otter-profiles',
+      data: {
+        name: 'Micro-Otter managed profile',
+        site: site.id,
+        scanner: scanner.id,
+        configuration: {
+          targets: ['192.0.2.10'],
+          interface: 'eth0',
+          microOtter: true,
+          microOtterPort: 7984,
+          microOtterAuthMode: 'password',
+          microOtterTargets: ['192.0.2.10/32'],
+          microOtterTimeoutSeconds: 15,
+          microOtterCaPem: testCaPem,
+          microOtterPinnedFingerprints: { '192.0.2.10': testFingerprint },
+        },
+      },
+      overrideAccess: false,
+      user: admin,
+    })
+    const createdRunIDs: string[] = []
+    try {
+      // Scanner without micro-otter-v1 cannot queue a microOtter run.
+      await expect(
+        runOtterNow(
+          await request('/otter/v1/runs', {
+            body: { scannerID: scanner.id, profileID: profile.id },
+            token: `JWT ${login.token}`,
+          }),
+        ),
+      ).rejects.toMatchObject({ status: 400 })
+
+      // Advertise micro-otter-v1 + self-report-v2.
+      await payload.update({
+        collection: 'otter-scanners',
+        context: { otterScannerUpdate: true },
+        data: {
+          capabilities: ['scan-v2', 'controller-v1', 'self-report-v2', 'micro-otter-v1'],
+        },
+        id: scanner.id,
+        overrideAccess: true,
+      })
+      const scannerInfoRes = await getOtterScanner(
+        await routeRequest(
+          `/otter/v1/scanners/${scanner.id}`,
+          scanner.id,
+          `JWT ${login.token}`,
+          undefined,
+          '',
+          'GET',
+        ),
+      )
+      const scannerInfo = (await scannerInfoRes.json()) as { capabilities: string[] }
+      expect(scannerInfo.capabilities).toContain('micro-otter-v1')
+
+      // Password auth mode without stored password credential fails closed.
+      await expect(
+        runOtterNow(
+          await request('/otter/v1/runs', {
+            body: { scannerID: scanner.id, profileID: profile.id },
+            token: `JWT ${login.token}`,
+          }),
+        ),
+      ).rejects.toMatchObject({ status: 400 })
+
+      // Manage encrypted Micro-Otter credentials via the write-only endpoint.
+      const credGet = await getOtterCredentials(
+        await routeRequest(
+          `/otter/v1/profiles/${profile.id}/credentials`,
+          profile.id,
+          `JWT ${login.token}`,
+          undefined,
+          '',
+          'GET',
+        ),
+      )
+      const initialCreds = (await credGet.json()) as { revision: string; entries: unknown[] }
+      const saveCreds = async (bodyData: unknown) =>
+        saveOtterCredentials(
+          await routeRequest(
+            `/otter/v1/profiles/${profile.id}/credentials`,
+            profile.id,
+            `JWT ${login.token}`,
+            bodyData,
+            'https://otserver.example',
+          ),
+        )
+      const addedRes = await saveCreds({
+        action: 'add',
+        revision: initialCreds.revision,
+        credentials: {
+          microOtterCredentials: [
+            { authMode: 'password', username: 'otter', password: 'micro-otter-pw-secret' },
+            {
+              authMode: 'mtls_pq',
+              clientCertPem: testClientCert,
+              clientKeyPem: testClientKey,
+            },
+          ],
+        },
+      })
+      const addedState = (await addedRes.json()) as {
+        revision: string
+        entries: Array<Record<string, string>>
+      }
+      expect(JSON.stringify(addedState)).not.toContain('micro-otter-pw-secret')
+      expect(JSON.stringify(addedState)).not.toContain('SUPER-SECRET-MLDSA-KEY-MATERIAL')
+      expect(addedState.entries).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            id: 'micro-otter:0',
+            type: 'micro-otter',
+            authMode: 'password',
+            username: 'otter',
+            passwordConfigured: 'true',
+          }),
+          expect.objectContaining({
+            id: 'micro-otter:1',
+            type: 'micro-otter',
+            authMode: 'mtls_pq',
+            clientCertConfigured: 'true',
+          }),
+        ]),
+      )
+
+      // Audit logs must never contain plaintext Micro-Otter secrets.
+      const audits = await payload.find({
+        collection: 'audit-logs',
+        depth: 0,
+        limit: 50,
+        where: { targetCollection: { equals: 'otter-profiles' } },
+      })
+      const serializedAudits = JSON.stringify(audits.docs)
+      expect(serializedAudits).not.toContain('micro-otter-pw-secret')
+      expect(serializedAudits).not.toContain('SUPER-SECRET-MLDSA-KEY-MATERIAL')
+
+      // Replacing micro-otter:0 without a password must fail closed; replacing with a new password succeeds.
+      await expect(
+        saveCreds({
+          action: 'replace',
+          revision: addedState.revision,
+          id: 'micro-otter:0',
+          credentials: { authMode: 'none' },
+        }),
+      ).rejects.toMatchObject({ status: 400 })
+      const replacedRes = await saveCreds({
+        action: 'replace',
+        revision: addedState.revision,
+        id: 'micro-otter:0',
+        credentials: {
+          authMode: 'password',
+          username: 'otter-rotated',
+          password: 'micro-otter-pw-rotated',
+        },
+      })
+      const replacedState = (await replacedRes.json()) as {
+        revision: string
+        entries: Array<Record<string, string>>
+      }
+      expect(replacedState.entries.find(({ id }) => id === 'micro-otter:0')).toMatchObject({
+        username: 'otter-rotated',
+        passwordConfigured: 'true',
+      })
+
+      // Queue run with microOtter enabled: snapshot preserves microOtter* options and credentials.
+      const enabledRunRes = await runOtterNow(
+        await request('/otter/v1/runs', {
+          body: { scannerID: scanner.id, profileID: profile.id },
+          token: `JWT ${login.token}`,
+        }),
+      )
+      expect(enabledRunRes.status).toBe(201)
+      const enabledRunID = ((await enabledRunRes.json()) as { id: string }).id
+      createdRunIDs.push(enabledRunID)
+      const enabledRun = await payload.findByID({
+        collection: 'otter-runs',
+        id: enabledRunID,
+        depth: 0,
+      })
+      expect(enabledRun.configSnapshot).toMatchObject({
+        microOtter: true,
+        microOtterPort: 7984,
+        microOtterAuthMode: 'password',
+        microOtterTargets: ['192.0.2.10/32'],
+        microOtterTimeoutSeconds: 15,
+        microOtterCaPem: testCaPem,
+        microOtterPinnedFingerprints: { '192.0.2.10': testFingerprint },
+      })
+      expect(decryptOtterCredentials(enabledRun.encryptedCredentialsSnapshot)).toMatchObject({
+        microOtterCredentials: expect.arrayContaining([
+          expect.objectContaining({
+            authMode: 'password',
+            username: 'otter-rotated',
+            password: 'micro-otter-pw-rotated',
+          }),
+        ]),
+      })
+
+      // Disabling microOtter strips microOtter* options and microOtterCredentials from new run snapshots,
+      // and selfReport works with self-report-v2 capability.
+      await payload.update({
+        collection: 'otter-profiles',
+        id: profile.id,
+        data: {
+          configuration: {
+            targets: ['192.0.2.10'],
+            interface: 'eth0',
+            selfReport: true,
+            microOtter: false,
+            microOtterPort: 7984,
+          },
+        },
+        overrideAccess: false,
+        user: admin,
+      })
+      const disabledRunRes = await runOtterNow(
+        await request('/otter/v1/runs', {
+          body: { scannerID: scanner.id, profileID: profile.id },
+          token: `JWT ${login.token}`,
+        }),
+      )
+      expect(disabledRunRes.status).toBe(201)
+      const disabledRunID = ((await disabledRunRes.json()) as { id: string }).id
+      createdRunIDs.push(disabledRunID)
+      const disabledRun = await payload.findByID({
+        collection: 'otter-runs',
+        id: disabledRunID,
+        depth: 0,
+      })
+      expect(disabledRun.configSnapshot).toHaveProperty('selfReport', true)
+      expect(disabledRun.configSnapshot).not.toHaveProperty('microOtter')
+      expect(disabledRun.configSnapshot).not.toHaveProperty('microOtterPort')
+      expect(decryptOtterCredentials(disabledRun.encryptedCredentialsSnapshot)).not.toHaveProperty(
+        'microOtterCredentials',
+      )
+
+      // Removing a micro-otter credential entry works cleanly.
+      const removedRes = await saveCreds({
+        action: 'remove',
+        revision: replacedState.revision,
+        id: 'micro-otter:1',
+      })
+      const removedState = (await removedRes.json()) as {
+        entries: Array<Record<string, string>>
+      }
+      expect(removedState.entries.filter(({ type }) => type === 'micro-otter')).toHaveLength(1)
+    } finally {
+      for (const id of createdRunIDs)
+        await payload.delete({ collection: 'otter-runs', id, overrideAccess: true }).catch(() => {})
+      await payload
+        .delete({ collection: 'otter-profiles', id: profile.id, overrideAccess: true })
+        .catch(() => {})
+      await payload
+        .delete({ collection: 'otter-scanners', id: scanner.id, overrideAccess: true })
+        .catch(() => {})
+      await payload
+        .delete({ collection: 'users', id: admin.id, overrideAccess: true })
+        .catch(() => {})
+      await payload
+        .delete({ collection: 'sites', id: site.id, overrideAccess: true })
+        .catch(() => {})
+      if (oldURL === undefined) delete process.env.OTSERVER_PUBLIC_URL
+      else process.env.OTSERVER_PUBLIC_URL = oldURL
+      if (oldKey === undefined) delete process.env.OTSERVER_OTTER_ENCRYPTION_KEY
+      else process.env.OTSERVER_OTTER_ENCRYPTION_KEY = oldKey
+    }
+  })
 })

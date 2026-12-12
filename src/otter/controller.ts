@@ -373,20 +373,102 @@ const runInput = async (
   if (configSnapshot.noModbusTcp === false) delete configSnapshot.noModbusTcp
   if (
     configSnapshot.selfReport === true &&
-    (!Array.isArray(scanner.capabilities) || !scanner.capabilities.includes('self-report-v1'))
+    (!Array.isArray(scanner.capabilities) ||
+      (!scanner.capabilities.includes('self-report-v1') &&
+        !scanner.capabilities.includes('self-report-v2')))
   )
     throw new APIError(
-      'Host self-reporting requires an Otter scanner that supports the self-report-v1 capability.',
+      'Host self-reporting requires an Otter scanner that supports the self-report-v1 or self-report-v2 capability.',
       400,
     )
   if (configSnapshot.selfReport === false) delete configSnapshot.selfReport
+
+  let runEncryptedCredentials = encryptedCredentials || null
+  if (configSnapshot.microOtter === true) {
+    if (!Array.isArray(scanner.capabilities) || !scanner.capabilities.includes('micro-otter-v1'))
+      throw new APIError(
+        'Micro-Otter host inventory queries require an Otter scanner that supports the micro-otter-v1 capability.',
+        400,
+      )
+    const authMode =
+      typeof configSnapshot.microOtterAuthMode === 'string'
+        ? configSnapshot.microOtterAuthMode
+        : 'none'
+    if (authMode === 'password' || authMode === 'mtls_pq') {
+      const decrypted = decryptOtterCredentials(encryptedCredentials)
+      const entries = asCredentialList(decrypted.microOtterCredentials).filter(
+        (entry): entry is Record<string, unknown> =>
+          Boolean(entry && typeof entry === 'object' && !Array.isArray(entry)),
+      )
+      if (
+        authMode === 'password' &&
+        !entries.some(
+          (entry) =>
+            (entry.authMode === undefined || entry.authMode === 'password') &&
+            typeof entry.password === 'string' &&
+            entry.password.length > 0,
+        )
+      )
+        throw new APIError(
+          'Micro-Otter password authentication requires a stored Micro-Otter password credential.',
+          400,
+        )
+      if (
+        authMode === 'mtls_pq' &&
+        !entries.some(
+          (entry) =>
+            (entry.authMode === undefined || entry.authMode === 'mtls_pq') &&
+            typeof entry.clientCertPem === 'string' &&
+            entry.clientCertPem.trim().length > 0 &&
+            typeof entry.clientKeyPem === 'string' &&
+            entry.clientKeyPem.trim().length > 0,
+        )
+      )
+        throw new APIError(
+          'Micro-Otter mutual PQ-TLS authentication requires a stored Micro-Otter client certificate and private key.',
+          400,
+        )
+    }
+    if (Array.isArray(configSnapshot.microOtterTargets) && !configSnapshot.microOtterTargets.length)
+      delete configSnapshot.microOtterTargets
+    if (
+      typeof configSnapshot.microOtterCaPem === 'string' &&
+      !configSnapshot.microOtterCaPem.trim()
+    )
+      delete configSnapshot.microOtterCaPem
+    if (
+      configSnapshot.microOtterPinnedFingerprints &&
+      typeof configSnapshot.microOtterPinnedFingerprints === 'object' &&
+      !Object.keys(configSnapshot.microOtterPinnedFingerprints as Record<string, unknown>).length
+    )
+      delete configSnapshot.microOtterPinnedFingerprints
+  } else {
+    for (const key of [
+      'microOtter',
+      'microOtterPort',
+      'microOtterAuthMode',
+      'microOtterTargets',
+      'microOtterTimeoutSeconds',
+      'microOtterCaPem',
+      'microOtterPinnedFingerprints',
+    ])
+      delete configSnapshot[key]
+    if (encryptedCredentials) {
+      const decrypted = decryptOtterCredentials(encryptedCredentials)
+      if ('microOtterCredentials' in decrypted) {
+        delete decrypted.microOtterCredentials
+        runEncryptedCredentials =
+          Object.keys(decrypted).length > 0 ? encryptOtterCredentials(decrypted) : null
+      }
+    }
+  }
   return {
     configSnapshot,
     importOverridesSnapshot: {
       assetOverrides: getAssetOverrides(profile.assetOverrides),
       customFieldOverrides: profile.customFieldOverrides || {},
     },
-    encryptedCredentialsSnapshot: encryptedCredentials || null,
+    encryptedCredentialsSnapshot: runEncryptedCredentials,
     name: schedule?.name ? `${profile.name} — ${schedule.name}` : profile.name,
     profile: profile.id,
     ...(schedule ? { schedule: schedule.id } : {}),
@@ -758,6 +840,7 @@ export const otterOverview: Endpoint['handler'] = async (req) => {
         lastSeenAt,
         version,
         osVersion,
+        capabilities,
         currentRun,
       }) => ({
         id,
@@ -769,6 +852,9 @@ export const otterOverview: Endpoint['handler'] = async (req) => {
         lastSeenAt,
         version,
         osVersion,
+        capabilities: Array.isArray(capabilities)
+          ? capabilities.filter((entry): entry is string => typeof entry === 'string')
+          : [],
         interfaces: Array.isArray(interfaces)
           ? interfaces.filter((entry): entry is string => typeof entry === 'string')
           : [],
@@ -816,6 +902,9 @@ export const getOtterScanner: Endpoint['handler'] = async (req) => {
     version: scanner.version,
     buildTarget: scanner.buildTarget,
     osVersion: scanner.osVersion,
+    capabilities: Array.isArray(scanner.capabilities)
+      ? scanner.capabilities.filter((entry): entry is string => typeof entry === 'string')
+      : [],
     currentUpdate: relationshipID(scanner.currentUpdate),
   })
 }
@@ -1526,7 +1615,7 @@ export const rotateOtterCredential: Endpoint['handler'] = async (req) => {
 export const saveOtterCredentials: Endpoint['handler'] = async (req) => {
   await humanOrigin(req)
   const id = String(req.routeParams?.id || '')
-  const data = await body(req, 32_000)
+  const data = await body(req, 262_144)
   const result = await inTransaction(req, async () => {
     const profile = await humanOtterProfile(req, id, true)
     const revision = otterCredentialRevision(profile.encryptedCredentials)
@@ -1623,6 +1712,29 @@ const otterCredentialState = (encrypted?: string | null) => {
         ? { username: credentials.opcuaUsername }
         : {}),
     })
+  for (const [index, value] of asCredentialList(credentials.microOtterCredentials).entries()) {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) continue
+    const entry = value as Record<string, unknown>
+    const hasPassword = typeof entry.password === 'string' && entry.password.length > 0
+    const hasClientCert =
+      typeof entry.clientCertPem === 'string' && entry.clientCertPem.trim().length > 0
+    const inferredMode =
+      typeof entry.authMode === 'string'
+        ? entry.authMode
+        : hasClientCert
+          ? 'mtls_pq'
+          : hasPassword
+            ? 'password'
+            : 'none'
+    entries.push({
+      id: `micro-otter:${index}`,
+      type: 'micro-otter',
+      authMode: inferredMode,
+      ...(typeof entry.username === 'string' && entry.username ? { username: entry.username } : {}),
+      ...(hasClientCert ? { clientCertConfigured: 'true' } : {}),
+      ...(hasPassword ? { passwordConfigured: 'true' } : {}),
+    })
+  }
   return {
     credentialsConfigured: entries.length > 0,
     revision: otterCredentialRevision(encrypted),
@@ -1637,8 +1749,8 @@ const editOtterCredentials = (current: Record<string, unknown>, data: Record<str
   if (data.action === 'add') {
     const added = validateOtterCredentials(data.credentials)
     if (!Object.keys(added).length)
-      throw new APIError('Add at least one SNMP or OPC UA credential.', 400)
-    for (const key of ['snmp', 'opcuaCredentials'] as const) {
+      throw new APIError('Add at least one SNMP, OPC UA, or Micro-Otter credential.', 400)
+    for (const key of ['snmp', 'opcuaCredentials', 'microOtterCredentials'] as const) {
       const items = [...asCredentialList(credentials[key]), ...asCredentialList(added[key])]
       if (items.length) credentials[key] = items
     }
@@ -1651,7 +1763,7 @@ const editOtterCredentials = (current: Record<string, unknown>, data: Record<str
   } else if (data.action === 'remove' || data.action === 'replace') {
     if (typeof data.id !== 'string') throw new APIError('Select a credential entry.', 400)
     const fallback = data.id === 'opcuaFallback'
-    const match = /^(snmp|opcua):(\d+)$/.exec(data.id)
+    const match = /^(snmp|opcua|micro-otter):(\d+)$/.exec(data.id)
     if (!fallback && !match) throw new APIError('The credential entry is invalid.', 400)
 
     if (fallback) {
@@ -1673,7 +1785,12 @@ const editOtterCredentials = (current: Record<string, unknown>, data: Record<str
           if (key in replacement) credentials[key] = replacement[key]
       }
     } else {
-      const key = match![1] === 'snmp' ? 'snmp' : 'opcuaCredentials'
+      const key =
+        match![1] === 'snmp'
+          ? 'snmp'
+          : match![1] === 'opcua'
+            ? 'opcuaCredentials'
+            : 'microOtterCredentials'
       const index = Number(match![2])
       const existing = asCredentialList(credentials[key])
       if (!Number.isSafeInteger(index) || index >= existing.length)
@@ -1681,11 +1798,19 @@ const editOtterCredentials = (current: Record<string, unknown>, data: Record<str
       if (data.action === 'remove') existing.splice(index, 1)
       else {
         const replacement = validateOtterCredentials(
-          key === 'snmp' ? { snmp: [data.credentials] } : { opcuaCredentials: [data.credentials] },
+          key === 'snmp'
+            ? { snmp: [data.credentials] }
+            : key === 'opcuaCredentials'
+              ? { opcuaCredentials: [data.credentials] }
+              : { microOtterCredentials: [data.credentials] },
         )
         const next = asCredentialList(replacement[key])[0]
         const secretFields =
-          key === 'snmp' ? ['community', 'authPassword', 'privacyPassword'] : ['password']
+          key === 'snmp'
+            ? ['community', 'authPassword', 'privacyPassword']
+            : key === 'opcuaCredentials'
+              ? ['password']
+              : ['password', 'clientKeyPem']
         if (
           hasCredentialSecret(existing[index], secretFields) &&
           !hasCredentialSecret(next, secretFields)
@@ -2299,9 +2424,9 @@ export const otterEndpoints: Endpoint[] = [
     handler: saveOtterCredentials,
     custom: {
       openapi: {
-        summary: 'Set profile SNMP/OPC UA credentials',
+        summary: 'Set profile SNMP, OPC UA, and Micro-Otter credentials',
         description:
-          'Human Otter Config capability with same-origin browser check and site write access. Adds, replaces, removes, or clears encrypted profile credentials under optimistic revision control (stale revision 409). Credentials are encrypted at rest and never returned; body up to 32 KiB.',
+          'Human Otter Config capability with same-origin browser check and site write access. Adds, replaces, removes, or clears encrypted profile credentials under optimistic revision control (stale revision 409). Credentials are encrypted at rest and never returned; body up to 256 KiB.',
         ...human,
         parameters: [{ ...idParam, description: 'Otter configuration (profile) ID' }],
         requestBody: {
@@ -2364,7 +2489,7 @@ export const otterEndpoints: Endpoint[] = [
           '201': { description: '{id,status:"queued"}' },
           '400': {
             description:
-              'Profile does not belong to the scanner/site, scanner version too old for a disabled protocol option, or scanner lacks self-report-v1 capability',
+              'Profile does not belong to the scanner/site, scanner version too old for a disabled protocol option, scanner lacks required self-report or micro-otter-v1 capability, or Micro-Otter authentication credentials are missing',
           },
           '409': { description: 'Scanner disabled' },
           '429': { description: '20 queued runs reached' },

@@ -206,14 +206,24 @@ const validateProfile: CollectionBeforeChangeHook = async ({
     configuration && typeof configuration === 'object' && !Array.isArray(configuration)
       ? { ...configuration }
       : configuration
-  if (normalizedConfiguration && typeof normalizedConfiguration === 'object')
-    for (const key of ['interface', 'sourceMac'])
+  if (normalizedConfiguration && typeof normalizedConfiguration === 'object') {
+    for (const key of ['interface', 'sourceMac', 'microOtterCaPem'])
       if (
         normalizedConfiguration[key] === null ||
         normalizedConfiguration[key] === undefined ||
         normalizedConfiguration[key] === ''
       )
         delete normalizedConfiguration[key]
+    for (const key of [
+      'microOtterPort',
+      'microOtterAuthMode',
+      'microOtterTargets',
+      'microOtterTimeoutSeconds',
+      'microOtterPinnedFingerprints',
+    ])
+      if (normalizedConfiguration[key] === null || normalizedConfiguration[key] === undefined)
+        delete normalizedConfiguration[key]
+  }
   data.configuration = validateOtterConfiguration(normalizedConfiguration)
   // After the initial default, credentials change only through the write-only endpoint.
   const previous =
@@ -618,7 +628,7 @@ export const OtterProfiles: CollectionConfig = {
   admin: {
     defaultColumns: ['name', 'scanner', 'site', 'credentialsConfigured', 'updatedAt'],
     description:
-      'Central Otter settings. SNMP and OPC UA credentials are encrypted and write-only.',
+      'Central Otter settings. SNMP, OPC UA, and Micro-Otter credentials are encrypted and write-only.',
     group: 'Otter',
     useAsTitle: 'name',
   },
@@ -810,7 +820,7 @@ export const OtterProfiles: CollectionConfig = {
               label: 'Include scanner host (self-report)',
               admin: {
                 description:
-                  'Report the local scanner host’s own operating system, hardware, and network adapter details as a high-quality self-report observation. Requires a scanner supporting self-report-v1.',
+                  'Report the local scanner host’s own operating system, hardware, software, security posture, and network details as a high-quality self-report observation. Requires a scanner supporting self-report-v1 or self-report-v2.',
               },
             },
             {
@@ -858,6 +868,97 @@ export const OtterProfiles: CollectionConfig = {
               admin: {
                 description:
                   'OPC UA ports to probe. Leave empty to use Otter defaults: 4840, 4841, and 48400.',
+              },
+            },
+          ],
+        },
+        {
+          type: 'collapsible',
+          label: 'Micro-Otter host inventory',
+          admin: { initCollapsed: true },
+          fields: [
+            {
+              name: 'microOtterCapabilityStatus',
+              type: 'ui',
+              admin: { components: { Field: '@/components/OtterMicroOtterNotice' } },
+            },
+            {
+              name: 'microOtter',
+              type: 'checkbox',
+              defaultValue: false,
+              label: 'Query Micro-Otter agents',
+              admin: {
+                description:
+                  'Query OTserver Micro-Otter host inventory agents over PQ-TLS 1.3 (HTTPS GET /api/v1/all). Requires a scanner advertising the micro-otter-v1 capability and a CA certificate or pinned SHA-256 fingerprint.',
+              },
+            },
+            {
+              name: 'microOtterPort',
+              type: 'number',
+              defaultValue: 7984,
+              min: 1,
+              max: 65535,
+              label: 'Micro-Otter port',
+              admin: {
+                description: 'TCP port for Micro-Otter HTTPS queries (default 7984).',
+              },
+            },
+            {
+              name: 'microOtterAuthMode',
+              type: 'select',
+              defaultValue: 'none',
+              label: 'Micro-Otter authentication mode',
+              options: [
+                { label: 'None (PQ-TLS server verification only)', value: 'none' },
+                { label: 'Password (HTTP Basic over PQ-TLS)', value: 'password' },
+                { label: 'Mutual PQ-TLS (ML-DSA-65 client certificate)', value: 'mtls_pq' },
+              ],
+              admin: {
+                description:
+                  'Authentication mode required by target Micro-Otter agents. Store passwords or mTLS client credentials in the write-only Credentials section below.',
+              },
+            },
+            {
+              name: 'microOtterTargets',
+              type: 'text',
+              hasMany: true,
+              maxRows: 1024,
+              label: 'Micro-Otter target scope',
+              admin: {
+                description:
+                  'Optional IPv4 addresses or CIDR ranges to query for Micro-Otter. Leave empty to query the scan targets above.',
+              },
+            },
+            {
+              name: 'microOtterTimeoutSeconds',
+              type: 'number',
+              defaultValue: 10,
+              min: 1,
+              max: 120,
+              label: 'Micro-Otter timeout (seconds)',
+              admin: {
+                description:
+                  'Per-host HTTPS request timeout in seconds, from 1 to 120 (default 10).',
+              },
+            },
+            {
+              name: 'microOtterCaPem',
+              type: 'textarea',
+              maxLength: 65_536,
+              label: 'Micro-Otter CA certificate (PEM)',
+              admin: {
+                description:
+                  'PEM-encoded ML-DSA-65 CA bundle used to verify Micro-Otter agent certificates.',
+              },
+            },
+            {
+              name: 'microOtterPinnedFingerprints',
+              type: 'json',
+              defaultValue: {},
+              label: 'Micro-Otter pinned SHA-256 fingerprints',
+              admin: {
+                description:
+                  'Map IPv4 addresses (or "*" as a fallback) to 64-character hex SHA-256 leaf certificate fingerprints (colons optional).',
               },
             },
           ],
@@ -916,7 +1017,7 @@ export const OtterProfiles: CollectionConfig = {
     {
       name: 'encryptedCredentials',
       type: 'text',
-      maxLength: 64_000,
+      maxLength: 524_288,
       access: internal,
       admin: { hidden: true },
     },

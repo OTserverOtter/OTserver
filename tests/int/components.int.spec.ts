@@ -25,6 +25,7 @@ const mocks = vi.hoisted(() => ({
     name?: { value: unknown }
     site?: { value: unknown }
     scanner?: { value: unknown }
+    'configuration.microOtter'?: { value: unknown }
   },
   selection: { count: 0, getQueryParams: vi.fn(() => ''), selectAll: 'none', selected: {} } as {
     count: number
@@ -221,6 +222,9 @@ import ImportInstructions from '../../src/components/ImportInstructions'
 import SiteIDField from '../../src/components/SiteIDField'
 import OtterCredentialsField from '../../src/components/OtterCredentialsField'
 import OtterInterfaceField from '../../src/components/OtterInterfaceField'
+import OtterMicroOtterNotice from '../../src/components/OtterMicroOtterNotice'
+import HostInventory from '../../src/components/AssetView/HostInventory'
+import HostSoftwareTable from '../../src/components/AssetView/HostSoftwareTable'
 import OtterManagementView from '../../src/components/OtterManagementView'
 import OtterEnrollment, { otterAction } from '../../src/components/OtterEnrollment'
 import OtterScannerActions from '../../src/components/OtterScannerActions'
@@ -2072,5 +2076,440 @@ describe('remaining Otter component states', () => {
         .find((button) => button.textContent === 'Done')!
         .click(),
     )
+  })
+
+  it('renders Micro-Otter host inventory sections and filters installed software packages', async () => {
+    await render(createElement(HostInventory, { snapshot: undefined }))
+    expect(container.textContent).toContain('No Micro-Otter host inventory observation')
+
+    await render(
+      createElement(HostInventory, {
+        snapshot: {
+          source: 'micro-otter',
+          observedAt: '2026-12-12T10:00:00Z',
+          inventory: {
+            schema: 'micro-otter.inventory',
+            schema_version: 1,
+            agent: { id: '550e8400-e29b-41d4-a716-446655440000', version: '0.2.0' },
+            identity: {
+              hostname: 'hmi-01',
+              fqdn: 'hmi-01.plant.local',
+              manufacturer: 'Siemens AG',
+              model: 'IPC647E',
+              asset_tag: 'TAG-01',
+            },
+            hardware: {
+              cpu: {
+                manufacturer: 'Intel',
+                model: 'Xeon W',
+                architecture: 'x86_64',
+                cores: 8,
+                threads: 16,
+              },
+              memory_bytes: 17_179_869_184,
+              memory_modules: [{ capacity_bytes: 17_179_869_184, type: 'DDR4', speed_mhz: 3200 }],
+              bios: { manufacturer: 'AMI', version: 'V2.1' },
+              storage: [
+                {
+                  device: '/dev/nvme0n1',
+                  model: 'PM9A3',
+                  type: 'nvme',
+                  capacity_bytes: 512_000_000_000,
+                },
+              ],
+              tpm: { present: true, enabled: true, version: '2.0' },
+            },
+            os: { family: 'linux', name: 'Ubuntu 24.04 LTS', kernel_version: '6.8.0' },
+            network: {
+              default_gateways: ['192.0.2.1'],
+              dns_servers: ['192.0.2.53'],
+              interfaces: [
+                {
+                  name: 'eno1',
+                  mac: '02:aa:bb:cc:dd:ee',
+                  addresses: [{ ip: '192.0.2.80', prefix: 24 }],
+                  status: 'up',
+                  speed_mbps: 1000,
+                },
+              ],
+            },
+            software: [
+              { name: 'openssl', version: '3.0.13', vendor: 'Canonical', manager: 'dpkg' },
+              { name: 'scada-client', version: '2.4.0', vendor: 'Acme OT', manager: 'rpm' },
+            ],
+            security: {
+              secure_boot: true,
+              firewall: { enabled: true, status: 'active' },
+              disk_encryption: { enabled: true, status: 'luks2' },
+              security_software: [{ name: 'ClamAV', enabled: true, up_to_date: true }],
+              os_updates: { pending_count: 3, installed_count: 200 },
+            },
+            custom: { line: 'Line-A' },
+            overrides: { 'identity.asset_tag': { source: 'static' } },
+            status: { software: 'ok', security: 'ok' },
+          },
+        },
+      }),
+    )
+    expect(container.textContent).toContain('hmi-01.plant.local')
+    expect(container.textContent).toContain('Xeon W')
+    expect(container.textContent).toContain('16.0 GiB')
+    expect(container.textContent).toContain('ClamAV')
+    expect(container.textContent).toContain('3 pending')
+    expect(container.textContent).toContain('Line-A')
+    expect(container.textContent).toContain('openssl')
+    expect(container.textContent).toContain('scada-client')
+
+    // Client-side software search and manager filtering.
+    const search = container.querySelector<HTMLInputElement>('input[type="search"]')!
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(
+        search,
+        'scada',
+      )
+      search.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    expect(container.textContent).toContain('scada-client')
+    expect(container.textContent).not.toContain('3.0.13')
+
+    await renderFresh(createElement(HostSoftwareTable, { items: [] }))
+    expect(container.textContent).toContain('No installed software packages were reported.')
+
+    // Exercise manager filter, pagination (>50 items), package_id/purl/scope/install_date, and zero-match search.
+    const manyPackages = Array.from({ length: 55 }, (_, i) => ({
+      name: i === 0 ? 'alpha-pkg' : `pkg-${String(i).padStart(2, '0')}`,
+      version: i === 0 ? '1.0.0' : undefined,
+      vendor: i === 0 ? 'Vendor A' : undefined,
+      package_id: i === 0 ? 'alpha-pkg-id' : undefined,
+      purl: i === 0 ? 'pkg:deb/ubuntu/alpha-pkg@1.0.0' : undefined,
+      manager: i % 2 === 0 ? 'dpkg' : 'rpm',
+      scope: i === 0 ? 'system' : undefined,
+      architecture: i === 0 ? 'amd64' : undefined,
+      install_date: i === 0 ? '2026-01-10T00:00:00Z' : i === 1 ? 'not-a-date' : undefined,
+    }))
+    await renderFresh(createElement(HostSoftwareTable, { items: manyPackages }))
+    expect(container.textContent).toContain('Page 1 of 2')
+    expect(container.textContent).toContain('alpha-pkg-id')
+    expect(container.textContent).toContain('pkg:deb/ubuntu/alpha-pkg@1.0.0')
+    await act(async () => {
+      ;[...container.querySelectorAll('button')]
+        .find((button) => button.textContent === 'Next')!
+        .click()
+    })
+    expect(container.textContent).toContain('Page 2 of 2')
+    await act(async () => {
+      ;[...container.querySelectorAll('button')]
+        .find((button) => button.textContent === 'Previous')!
+        .click()
+    })
+    expect(container.textContent).toContain('Page 1 of 2')
+    const managerSelect = container.querySelector<HTMLSelectElement>('select')!
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')?.set?.call(
+        managerSelect,
+        'rpm',
+      )
+      managerSelect.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    expect(container.textContent).toContain('filtered from 55')
+    const searchMany = container.querySelector<HTMLInputElement>('input[type="search"]')!
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(
+        searchMany,
+        'definitely-not-installed',
+      )
+      searchMany.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    expect(container.textContent).toContain('No installed software matches the current filter.')
+
+    // Exercise self-report source, graphics, 0-byte capacity, disabled/object security entries, missing software, and overrides original_value.
+    await renderFresh(
+      createElement(HostInventory, {
+        snapshot: {
+          source: 'self-report',
+          observedAt: '2026-12-12T10:00:00Z',
+          inventory: {
+            schema: 'micro-otter.inventory',
+            schema_version: 1,
+            agent: { id: '550e8400-e29b-41d4-a716-446655440001', version: '0.21.0' },
+            identity: {},
+            hardware: {
+              cpu: { manufacturer: 'AMD', cores: 1, threads: 1 },
+              memory_bytes: 0,
+              memory_modules: [{}],
+              motherboard: { manufacturer: 'Supermicro', model: 'X12', serial_number: 'MB-1' },
+              bios: { manufacturer: 'AMI', version: '1.0', release_date: '2025-01-01' },
+              storage: [{ model: 'Virtual Disk', capacity_bytes: 512 }],
+              graphics: [{ manufacturer: 'Intel', model: 'UHD 630', memory_bytes: 1_073_741_824 }],
+              tpm: { present: false, enabled: false, manufacturer: 'None' },
+            },
+            os: { install_date: '2025-01-01T00:00:00Z', last_boot_time: '2026-12-12T00:00:00Z' },
+            network: {
+              interfaces: [
+                {
+                  description: 'Virtual bridge',
+                  virtual: true,
+                  vlan_id: 100,
+                },
+              ],
+            },
+            security: {
+              secure_boot: false,
+              firewall: {
+                enabled: false,
+                profiles: ['Public', { name: 'Private', enabled: false }],
+              },
+              disk_encryption: {
+                enabled: false,
+                volumes: ['/dev/sda1', { path: '/dev/sda2', encrypted: false }],
+              },
+              security_software: [{}],
+              os_updates: { last_checked: '2026-12-12T05:00:00Z' },
+            },
+            custom: { meta: { nested: true }, plain: 'ok' },
+            overrides: {
+              'identity.hostname': { source: 'file', original_value: { old: 'a' } },
+              'identity.model': { source: 'command', original_value: 'old-model' },
+            },
+          },
+        },
+      }),
+    )
+    expect(container.textContent).toContain('Otter self-report')
+    expect(container.textContent).toContain('UHD 630')
+    expect(container.textContent).toContain('0 B')
+    expect(container.textContent).toContain('Not present · Disabled')
+    expect(container.textContent).toContain('The software collector was not included')
+    expect(container.textContent).toContain('No details reported.')
+
+    // Minimal snapshot exercises all omitted-section fallback branches.
+    await renderFresh(
+      createElement(HostInventory, {
+        snapshot: {
+          source: 'micro-otter',
+          observedAt: '2026-12-12T10:00:00Z',
+          inventory: {
+            schema: 'micro-otter.inventory',
+            schema_version: 1,
+            agent: { id: '550e8400-e29b-41d4-a716-446655440002', version: '0.2.0' },
+          },
+        },
+      }),
+    )
+    expect(container.textContent).toContain('Micro-Otter collection summary')
+    expect(container.textContent).toContain('Not collected')
+  })
+
+  it('shows Micro-Otter capability status notice and manages Micro-Otter credentials in OtterCredentialsField', async () => {
+    mocks.collectionSlug = 'otter-profiles'
+    mocks.documentID = 'profile-micro-1'
+    mocks.formFields = {
+      scanner: { value: 'scanner-micro-1' },
+      'configuration.microOtter': { value: true },
+    }
+    const noticeFetch = vi.fn().mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({ id: 'scanner-micro-1', capabilities: ['scan-v2'] }),
+    })
+    vi.stubGlobal('fetch', noticeFetch)
+    await render(createElement(OtterMicroOtterNotice))
+    expect(container.textContent).toContain('has not advertised the micro-otter-v1 capability')
+
+    const supportedFetch = vi.fn().mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        id: 'scanner-micro-2',
+        capabilities: ['scan-v2', 'micro-otter-v1', 'self-report-v2'],
+      }),
+    })
+    mocks.formFields = {
+      scanner: { value: 'scanner-micro-2' },
+      'configuration.microOtter': { value: true },
+    }
+    vi.stubGlobal('fetch', supportedFetch)
+    await renderFresh(createElement(OtterMicroOtterNotice))
+    expect(container.textContent).toContain('micro-otter-v1')
+    expect(container.textContent).toContain('self-report-v2')
+
+    // Cover object relationship scannerValue, scanner collectionSlug, empty scanner, and failed fetch.
+    mocks.formFields = {
+      scanner: { value: { value: 'scanner-obj' } },
+      'configuration.microOtter': { value: false },
+    }
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ id: 'scanner-obj', capabilities: ['scan-v2'] }),
+      }),
+    )
+    await renderFresh(createElement(OtterMicroOtterNotice))
+    expect(container.textContent).toContain('micro-otter-v1')
+
+    mocks.collectionSlug = 'otter-scanners'
+    mocks.documentID = 'scanner-direct'
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce({ ok: false }))
+    await renderFresh(createElement(OtterMicroOtterNotice))
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValueOnce(new Error('offline')))
+    await renderFresh(createElement(OtterMicroOtterNotice))
+    mocks.collectionSlug = 'otter-profiles'
+    mocks.documentID = 'profile-micro-1'
+    mocks.formFields = { scanner: { value: '' } }
+    await renderFresh(createElement(OtterMicroOtterNotice))
+    expect(container.textContent).toBe('')
+
+    const credFetch = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          credentialsConfigured: true,
+          revision: 'rev-mo-1',
+          entries: [
+            {
+              id: 'micro-otter:0',
+              type: 'micro-otter',
+              authMode: 'password',
+              username: 'otter',
+              passwordConfigured: 'true',
+            },
+          ],
+        }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          credentialsConfigured: true,
+          revision: 'rev-mo-2',
+          entries: [
+            {
+              id: 'micro-otter:0',
+              type: 'micro-otter',
+              authMode: 'password',
+              username: 'otter',
+              passwordConfigured: 'true',
+            },
+            {
+              id: 'micro-otter:1',
+              type: 'micro-otter',
+              authMode: 'mtls_pq',
+              clientCertConfigured: 'true',
+            },
+          ],
+        }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          credentialsConfigured: true,
+          revision: 'rev-mo-3',
+          entries: [
+            {
+              id: 'micro-otter:0',
+              type: 'micro-otter',
+              authMode: 'password',
+              username: 'otter-2',
+              passwordConfigured: 'true',
+            },
+            {
+              id: 'micro-otter:1',
+              type: 'micro-otter',
+              authMode: 'mtls_pq',
+              clientCertConfigured: 'true',
+            },
+          ],
+        }),
+      })
+    vi.stubGlobal('fetch', credFetch)
+    await renderFresh(createElement(OtterCredentialsField))
+    expect(container.textContent).toContain('Micro-Otter (password)')
+    expect(container.textContent).toContain('Password: Configured')
+
+    await act(async () => {
+      ;[...container.querySelectorAll('button')]
+        .find((button) => button.textContent === 'Add credentials')!
+        .click()
+    })
+    await act(async () => {
+      ;[...container.querySelectorAll('button')]
+        .find((button) => button.textContent === 'Add Micro-Otter credential')!
+        .click()
+    })
+    const modeSelect = [...container.querySelectorAll<HTMLSelectElement>('select')].at(-1)!
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')?.set?.call(
+        modeSelect,
+        'mtls_pq',
+      )
+      modeSelect.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    const [certArea, keyArea] = [...container.querySelectorAll<HTMLTextAreaElement>('textarea')]
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set?.call(
+        certArea,
+        '-----BEGIN CERTIFICATE-----\nCERT\n-----END CERTIFICATE-----',
+      )
+      certArea.dispatchEvent(new Event('input', { bubbles: true }))
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set?.call(
+        keyArea,
+        '-----BEGIN PRIVATE KEY-----\nKEY\n-----END PRIVATE KEY-----',
+      )
+      keyArea.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await act(async () => {
+      ;[...container.querySelectorAll('button')]
+        .find((button) => button.textContent === 'Add credentials')!
+        .click()
+    })
+    expect(credFetch).toHaveBeenLastCalledWith(
+      '/api/otter/v1/profiles/profile-micro-1/credentials',
+      expect.objectContaining({
+        method: 'POST',
+        body: expect.stringContaining('microOtterCredentials'),
+      }),
+    )
+    expect(container.textContent).toContain('Client certificate and key: Configured')
+
+    // Exercise replacing a password Micro-Otter credential and removing an editor row.
+    await act(async () => {
+      ;[...container.querySelectorAll('button')]
+        .find((button) => button.textContent === 'Replace Micro-Otter (password)')!
+        .click()
+    })
+    const [userInput, passInput] = [...container.querySelectorAll<HTMLInputElement>('input')]
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(
+        userInput,
+        'otter-2',
+      )
+      userInput.dispatchEvent(new Event('input', { bubbles: true }))
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(
+        passInput,
+        'new-password-value',
+      )
+      passInput.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await act(async () => {
+      ;[...container.querySelectorAll('button')]
+        .find((button) => button.textContent === 'Replace credential')!
+        .click()
+    })
+    expect(container.textContent).toContain('otter-2')
+
+    await act(async () => {
+      ;[...container.querySelectorAll('button')]
+        .find((button) => button.textContent === 'Add credentials')!
+        .click()
+    })
+    await act(async () => {
+      ;[...container.querySelectorAll('button')]
+        .find((button) => button.textContent === 'Add Micro-Otter credential')!
+        .click()
+    })
+    await act(async () => {
+      ;[...container.querySelectorAll('button')]
+        .find((button) => button.textContent === 'Remove Micro-Otter credential')!
+        .click()
+    })
   })
 })

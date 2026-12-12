@@ -138,6 +138,13 @@ const configKeys = new Set([
   'noCdp',
   'noModbusTcp',
   'selfReport',
+  'microOtter',
+  'microOtterPort',
+  'microOtterAuthMode',
+  'microOtterTargets',
+  'microOtterTimeoutSeconds',
+  'microOtterCaPem',
+  'microOtterPinnedFingerprints',
   'adsSourceNetId',
   'adsTargetNetIds',
   'adsPorts',
@@ -148,6 +155,37 @@ const ipv4 = /^(?:\d{1,3}\.){3}\d{1,3}(?:\/(?:[0-9]|[12][0-9]|3[0-2]))?$/
 const isIPv4Address = (value: string) =>
   value.split('.').length === 4 &&
   value.split('.').every((part) => /^\d{1,3}$/.test(part) && Number(part) <= 255)
+const microOtterAuthModes = new Set(['none', 'password', 'mtls_pq'])
+const sha256Fingerprint = /^(?:[0-9a-fA-F]{64}|(?:[0-9a-fA-F]{2}:){31}[0-9a-fA-F]{2})$/
+const isPemCertificate = (value: string) =>
+  value.includes('-----BEGIN CERTIFICATE-----') && value.includes('-----END CERTIFICATE-----')
+const isPemPrivateKey = (value: string) =>
+  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/.test(value) &&
+  /-----END [A-Z0-9 ]*PRIVATE KEY-----/.test(value)
+const validateIPv4TargetList = (targets: unknown, label: string, allowEmpty = false) => {
+  if (!Array.isArray(targets) || (!allowEmpty && !targets.length) || targets.length > 1024)
+    throw new APIError(
+      `Enter ${allowEmpty ? 'valid' : 'one or more valid'} IPv4 addresses or CIDR ranges for ${label}.`,
+      400,
+    )
+  let targetCount = 0
+  for (const target of targets) {
+    if (
+      typeof target !== 'string' ||
+      target.length > 64 ||
+      !ipv4.test(target) ||
+      target
+        .split('/')[0]
+        .split('.')
+        .some((part) => Number(part) > 255)
+    )
+      throw new APIError('Enter one or more valid IPv4 addresses or CIDR ranges.', 400)
+    const prefix = Number(target.split('/')[1] || 32)
+    targetCount += 2 ** (32 - prefix)
+    if (targetCount > 65_536)
+      throw new APIError('The configured targets exceed Otter’s 65,536-address scan limit.', 400)
+  }
+}
 const isAdsNetId = (value: unknown): value is string => {
   if (typeof value !== 'string') return false
   const octets = value.split('.')
@@ -199,9 +237,72 @@ export const validateOtterConfiguration = (input: unknown) => {
   )
     throw new APIError('The source MAC address is invalid.', 400)
 
-  for (const key of ['passiveEnabled', 'passiveIdle', 'selfReport'] as const) {
+  for (const key of ['passiveEnabled', 'passiveIdle', 'selfReport', 'microOtter'] as const) {
     if (config[key] !== undefined && typeof config[key] !== 'boolean')
       throw new APIError(`${key} must be a boolean.`, 400)
+  }
+  if (
+    config.microOtterPort !== undefined &&
+    (!Number.isInteger(config.microOtterPort) ||
+      (config.microOtterPort as number) < 1 ||
+      (config.microOtterPort as number) > 65535)
+  )
+    throw new APIError('Micro-Otter port must be an integer from 1 to 65535.', 400)
+  if (
+    config.microOtterAuthMode !== undefined &&
+    (typeof config.microOtterAuthMode !== 'string' ||
+      !microOtterAuthModes.has(config.microOtterAuthMode))
+  )
+    throw new APIError('Micro-Otter authentication mode must be none, password, or mtls_pq.', 400)
+  if (config.microOtterTargets !== undefined)
+    validateIPv4TargetList(config.microOtterTargets, 'Micro-Otter targets', true)
+  if (
+    config.microOtterTimeoutSeconds !== undefined &&
+    (!Number.isInteger(config.microOtterTimeoutSeconds) ||
+      (config.microOtterTimeoutSeconds as number) < 1 ||
+      (config.microOtterTimeoutSeconds as number) > 120)
+  )
+    throw new APIError('Micro-Otter timeout must be an integer from 1 to 120 seconds.', 400)
+  if (config.microOtterCaPem !== undefined) {
+    if (
+      typeof config.microOtterCaPem !== 'string' ||
+      Buffer.byteLength(config.microOtterCaPem, 'utf8') > 65_536
+    )
+      throw new APIError('Micro-Otter CA PEM must be text of at most 65,536 bytes.', 400)
+    if (config.microOtterCaPem.trim() && !isPemCertificate(config.microOtterCaPem))
+      throw new APIError('Micro-Otter CA PEM must contain a valid PEM certificate block.', 400)
+  }
+  if (config.microOtterPinnedFingerprints !== undefined) {
+    if (
+      !config.microOtterPinnedFingerprints ||
+      typeof config.microOtterPinnedFingerprints !== 'object' ||
+      Array.isArray(config.microOtterPinnedFingerprints) ||
+      Object.keys(config.microOtterPinnedFingerprints).length > 1024 ||
+      Object.entries(config.microOtterPinnedFingerprints).some(
+        ([target, fingerprint]) =>
+          (target !== '*' && !isIPv4Address(target)) ||
+          typeof fingerprint !== 'string' ||
+          !sha256Fingerprint.test(fingerprint.trim()),
+      )
+    )
+      throw new APIError(
+        'Micro-Otter pinned fingerprints must map IPv4 addresses or "*" to 64-hex SHA-256 fingerprints.',
+        400,
+      )
+  }
+  if (config.microOtter === true) {
+    const hasCa =
+      typeof config.microOtterCaPem === 'string' && config.microOtterCaPem.trim().length > 0
+    const hasPins =
+      Boolean(config.microOtterPinnedFingerprints) &&
+      typeof config.microOtterPinnedFingerprints === 'object' &&
+      !Array.isArray(config.microOtterPinnedFingerprints) &&
+      Object.keys(config.microOtterPinnedFingerprints).length > 0
+    if (!hasCa && !hasPins)
+      throw new APIError(
+        'Micro-Otter requires a CA certificate (PEM) or at least one pinned SHA-256 fingerprint.',
+        400,
+      )
   }
   if (
     config.reportMinutes !== undefined &&
@@ -260,7 +361,13 @@ export const validateOtterCredentials = (input: unknown) => {
   if (!input || typeof input !== 'object' || Array.isArray(input))
     throw new APIError('Otter credentials must be an object.', 400)
   const value = input as Record<string, unknown>
-  const allowed = new Set(['snmp', 'opcuaCredentials', 'opcuaUsername', 'opcuaPassword'])
+  const allowed = new Set([
+    'snmp',
+    'opcuaCredentials',
+    'opcuaUsername',
+    'opcuaPassword',
+    'microOtterCredentials',
+  ])
   const unknown = Object.keys(value).find((key) => !allowed.has(key))
   if (unknown) throw new APIError(`Unsupported credential option: ${unknown}.`, 400)
   if (value.snmp !== undefined) {
@@ -332,7 +439,65 @@ export const validateOtterCredentials = (input: unknown) => {
       (typeof value[key] !== 'string' || value[key].length > (key === 'opcuaPassword' ? 4096 : 512))
     )
       throw new APIError(`${key} must be text.`, 400)
+  const microOtter = value.microOtterCredentials
+  if (
+    microOtter !== undefined &&
+    (Array.isArray(microOtter)
+      ? microOtter.length > 8 || microOtter.some((entry) => !isMicroOtterCredential(entry))
+      : !isMicroOtterCredential(microOtter))
+  )
+    throw new APIError('Micro-Otter credentials contain invalid entries.', 400)
   return structuredClone(value)
+}
+
+const isMicroOtterCredential = (value: unknown) => {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false
+  const entry = value as Record<string, unknown>
+  const keys = new Set(['authMode', 'username', 'password', 'clientCertPem', 'clientKeyPem'])
+  if (Object.keys(entry).some((key) => !keys.has(key))) return false
+  if (
+    entry.authMode !== undefined &&
+    (typeof entry.authMode !== 'string' || !microOtterAuthModes.has(entry.authMode))
+  )
+    return false
+  if (
+    entry.username !== undefined &&
+    (typeof entry.username !== 'string' ||
+      entry.username.length > 512 ||
+      entry.username.includes(':'))
+  )
+    return false
+  if (
+    entry.password !== undefined &&
+    (typeof entry.password !== 'string' || entry.password.length > 4096)
+  )
+    return false
+  if (
+    entry.clientCertPem !== undefined &&
+    (typeof entry.clientCertPem !== 'string' ||
+      Buffer.byteLength(entry.clientCertPem, 'utf8') > 65_536)
+  )
+    return false
+  if (
+    entry.clientKeyPem !== undefined &&
+    (typeof entry.clientKeyPem !== 'string' ||
+      Buffer.byteLength(entry.clientKeyPem, 'utf8') > 65_536)
+  )
+    return false
+  const hasPassword = typeof entry.password === 'string' && entry.password.length > 0
+  const hasCert = typeof entry.clientCertPem === 'string' && entry.clientCertPem.trim().length > 0
+  const hasKey = typeof entry.clientKeyPem === 'string' && entry.clientKeyPem.trim().length > 0
+  if (hasCert !== hasKey) return false
+  if (
+    hasCert &&
+    (!isPemCertificate(entry.clientCertPem as string) ||
+      !isPemPrivateKey(entry.clientKeyPem as string))
+  )
+    return false
+  if (entry.authMode === 'password' && !hasPassword) return false
+  if (entry.authMode === 'mtls_pq' && (!hasCert || !hasKey)) return false
+  if (!hasPassword && !hasCert && entry.authMode !== 'none') return false
+  return true
 }
 
 const isOpcuaCredential = (value: unknown) =>

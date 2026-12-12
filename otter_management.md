@@ -23,8 +23,14 @@ API and that scanner's own imports. They are not Payload user credentials.
    targets, protocol options, and any human import overrides. The scanner must report its selected
    interface and adapter inventory to OTserver. **Include scanner host (self-report)**
    (`configuration.selfReport`) is disabled by default; enabling it requires a scanner advertising
-   the `self-report-v1` capability and records the scanner host's own operating system, hardware,
-   and network adapter details as a high-quality `self-report` observation and protocol type.
+   `self-report-v1` or `self-report-v2` and records the scanner host's own operating system,
+   hardware, and network adapter details as a high-quality `self-report` observation and protocol
+   type (`self-report-v2` embeds the full Micro-Otter `inventory-v1` document including installed
+   software and security posture). **Query Micro-Otter agents** (`configuration.microOtter`) is
+   also disabled by default; enabling it requires a scanner advertising `micro-otter-v1` plus a
+   fail-closed TLS trust anchor (`configuration.microOtterCaPem` or
+   `configuration.microOtterPinnedFingerprints`). Store Micro-Otter HTTP Basic passwords or
+   ML-DSA-65 mutual PQ-TLS client certificates/keys in the write-only **Credentials** section.
 4. Start a manual run from the configuration or create a schedule that references it. Manual runs
    require an explicit authorization confirmation. Scans and imports remain separate: a queued scan
    import can still be processing after Otter finishes the run.
@@ -41,23 +47,55 @@ the machine credential (`Authorization: Otter <token>`); human routes require th
 capability (plus same-origin browser checks on writes). The passive-status payload contract below
 remains authoritative for that endpoint.
 
-| Method and path                                                                                      | Principal                                   | Purpose                                                                            |
-| ---------------------------------------------------------------------------------------------------- | ------------------------------------------- | ---------------------------------------------------------------------------------- |
-| `POST /api/otter/v1/enroll`                                                                          | Enrollment token (body, single-use, 15 min) | Exchange token + scanner report for a 365-day machine credential                   |
-| `POST /api/otter/v1/poll`                                                                            | Scanner                                     | Heartbeat + report; returns one run, update, cancellation, passive policy, or idle |
-| `POST /api/otter/v1/passive-status`                                                                  | Scanner                                     | Passive batch report / final acknowledgement                                       |
-| `POST /api/otter/v1/credentials/rotate`                                                              | Scanner                                     | Replace own machine credential                                                     |
-| `POST /api/otter/v1/runs/{id}/start`                                                                 | Scanner (run owner, lease)                  | Mark assigned run running (30-min lease)                                           |
-| `POST /api/otter/v1/runs/{id}/heartbeat`                                                             | Scanner (run owner, lease)                  | Renew lease, report progress                                                       |
-| `POST /api/otter/v1/runs/{id}/finish`                                                                | Scanner (run owner, lease)                  | Report terminal run outcome                                                        |
-| `GET /api/otter/v1/updates/{id}/binary`                                                              | Scanner (own update)                        | Download the assigned signed release                                               |
-| `POST /api/otter/v1/updates/{id}/status`                                                             | Scanner (own update)                        | Report verify/install/failure progress                                             |
-| `POST /api/asset-imports`, `GET /api/asset-imports/{id}`, `POST /api/asset-imports/{id}/retry`       | Scanner (own site) or user                  | Upload and track managed import results                                            |
-| `GET /api/otter/v1/overview`                                                                         | Human                                       | Management UI aggregation                                                          |
-| `GET /api/otter/v1/updates/releases`, `POST /api/otter/v1/updates`                                   | Human                                       | List releases, queue scanner updates                                               |
-| `POST /api/otter/v1/scanners`, `GET /api/otter/v1/scanners/{id}`, `POST …/revoke`, `POST …/reenroll` | Human                                       | Scanner enrollment management                                                      |
-| `GET/POST /api/otter/v1/profiles/{id}/credentials`                                                   | Human                                       | Redacted credential state; encrypted SNMP/OPC UA credential writes                 |
-| `POST /api/otter/v1/runs`, `POST /api/otter/v1/runs/{id}/cancel`                                     | Human                                       | Queue manual runs; cancel (no current client calls cancel)                         |
+| Method and path                                                                                      | Principal                                   | Purpose                                                                              |
+| ---------------------------------------------------------------------------------------------------- | ------------------------------------------- | ------------------------------------------------------------------------------------ |
+| `POST /api/otter/v1/enroll`                                                                          | Enrollment token (body, single-use, 15 min) | Exchange token + scanner report for a 365-day machine credential                     |
+| `POST /api/otter/v1/poll`                                                                            | Scanner                                     | Heartbeat + report; returns one run, update, cancellation, passive policy, or idle   |
+| `POST /api/otter/v1/passive-status`                                                                  | Scanner                                     | Passive batch report / final acknowledgement                                         |
+| `POST /api/otter/v1/credentials/rotate`                                                              | Scanner                                     | Replace own machine credential                                                       |
+| `POST /api/otter/v1/runs/{id}/start`                                                                 | Scanner (run owner, lease)                  | Mark assigned run running (30-min lease)                                             |
+| `POST /api/otter/v1/runs/{id}/heartbeat`                                                             | Scanner (run owner, lease)                  | Renew lease, report progress                                                         |
+| `POST /api/otter/v1/runs/{id}/finish`                                                                | Scanner (run owner, lease)                  | Report terminal run outcome                                                          |
+| `GET /api/otter/v1/updates/{id}/binary`                                                              | Scanner (own update)                        | Download the assigned signed release                                                 |
+| `POST /api/otter/v1/updates/{id}/status`                                                             | Scanner (own update)                        | Report verify/install/failure progress                                               |
+| `POST /api/asset-imports`, `GET /api/asset-imports/{id}`, `POST /api/asset-imports/{id}/retry`       | Scanner (own site) or user                  | Upload and track managed import results                                              |
+| `GET /api/otter/v1/overview`                                                                         | Human                                       | Management UI aggregation                                                            |
+| `GET /api/otter/v1/updates/releases`, `POST /api/otter/v1/updates`                                   | Human                                       | List releases, queue scanner updates                                                 |
+| `POST /api/otter/v1/scanners`, `GET /api/otter/v1/scanners/{id}`, `POST …/revoke`, `POST …/reenroll` | Human                                       | Scanner enrollment management                                                        |
+| `GET/POST /api/otter/v1/profiles/{id}/credentials`                                                   | Human                                       | Redacted credential state; encrypted SNMP, OPC UA, and Micro-Otter credential writes |
+| `POST /api/otter/v1/runs`, `POST /api/otter/v1/runs/{id}/cancel`                                     | Human                                       | Queue manual runs; cancel (no current client calls cancel)                           |
+
+## Micro-Otter host inventory
+
+Otter scanners advertising `micro-otter-v1` can query read-only
+[OTserver Micro-Otter](https://github.com/OTserverOtter/OTserver-micro-otter) endpoint inventory
+agents (`HTTPS GET /api/v1/all`, default TCP `7984`) over mandatory post-quantum TLS 1.3
+(`X25519MLKEM768` + `ML-DSA-65`), and scanners advertising `self-report-v2` emit the same
+canonical `micro-otter.inventory` v1 schema for the scanner host itself.
+
+- **Capability gating and defaults**: `configuration.microOtter` defaults to `false`. An upgrade
+  migration (`20261212_120000_otter_micro_otter_defaults`) sets unset `configuration.microOtter`
+  values on existing configurations to `false`. When disabled, all `microOtter*` configuration
+  fields and `microOtterCredentials` are omitted from run snapshots so older scanners continue
+  running unchanged.
+- **Fail-closed TLS verification**: Enabling `configuration.microOtter` requires at least one of
+  `configuration.microOtterCaPem` (ML-DSA-65 CA bundle) or
+  `configuration.microOtterPinnedFingerprints` (IPv4 or `"*"` mapped to a 64-hex SHA-256 leaf
+  fingerprint). Trust-all / insecure TLS modes are never allowed.
+- **Authentication and encrypted credentials**: Select `configuration.microOtterAuthMode` (`none`,
+  `password`, or `mtls_pq`). Password and `mtls_pq` modes require matching write-only entries in
+  `microOtterCredentials` via `POST /api/otter/v1/profiles/{id}/credentials` (encrypted with
+  `OTSERVER_OTTER_ENCRYPTION_KEY`, never returned to profile reads or audit logs).
+- **Target scope and limits**: Optional `configuration.microOtterTargets` restricts queries to
+  specific IPv4 addresses or CIDR ranges (otherwise scan targets are used). Optional
+  `configuration.microOtterPort` (`1..65535`, default `7984`) and
+  `configuration.microOtterTimeoutSeconds` (`1..120`, default `10`) tune transport behavior.
+- **Contract enforcement and display**: Observations arrive as high-quality `micro-otter` (or
+  `self-report`) observations carrying `raw.microOtterInventory` conforming to
+  `otserver-otter/micro-otter/contracts/inventory-v1.schema.json`. Legacy `self-report-v1`
+  imports without `raw.microOtterInventory` remain valid. SMBIOS/DMI serials stay descriptive only.
+  Recorded host inventory (software packages, hardware, OS, and security posture) appears on the
+  asset's **Host inventory**, **Hardware**, and **Security** tabs.
 
 ## Passive discovery between scans
 

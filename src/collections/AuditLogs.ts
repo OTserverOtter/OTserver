@@ -21,7 +21,8 @@ type AuditAction = 'create' | 'custom' | 'delete' | 'login' | 'logout' | 'update
 type Document = Record<string, unknown>
 
 const ignoredFields = new Set(['collection', 'createdAt', 'id', 'updatedAt'])
-const sensitiveField = /api[-_]?key|community|credential|hash|password|salt|secret|session|token/i
+const sensitiveField =
+  /api[-_]?key|client[-_]?key|community|credential|hash|password|private[-_]?key|salt|secret|session|token/i
 const assetSubjectFields: Record<string, string[]> = {
   'asset-identifiers': ['asset'],
   'asset-installations': ['module', 'parent'],

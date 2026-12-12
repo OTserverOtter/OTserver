@@ -616,6 +616,7 @@ export interface Asset {
         | 'https'
         | 'iec61850'
         | 'lldp'
+        | 'micro-otter'
         | 'modbus-tcp'
         | 'netbios'
         | 'niagara-fox'
@@ -748,6 +749,7 @@ export interface VirtualSystem {
         | 'https'
         | 'iec61850'
         | 'lldp'
+        | 'micro-otter'
         | 'modbus-tcp'
         | 'netbios'
         | 'niagara-fox'
@@ -1293,7 +1295,7 @@ export interface OtterRun {
   createdAt: string;
 }
 /**
- * Central Otter settings. SNMP and OPC UA credentials are encrypted and write-only.
+ * Central Otter settings. SNMP, OPC UA, and Micro-Otter credentials are encrypted and write-only.
  *
  * This interface was referenced by `Config`'s JSON-Schema
  * via the `definition` "otter-profiles".
@@ -1364,7 +1366,7 @@ export interface OtterProfile {
      */
     noModbusTcp?: boolean | null;
     /**
-     * Report the local scanner host’s own operating system, hardware, and network adapter details as a high-quality self-report observation. Requires a scanner supporting self-report-v1.
+     * Report the local scanner host’s own operating system, hardware, software, security posture, and network details as a high-quality self-report observation. Requires a scanner supporting self-report-v1 or self-report-v2.
      */
     selfReport?: boolean | null;
     /**
@@ -1391,6 +1393,42 @@ export interface OtterProfile {
      * OPC UA ports to probe. Leave empty to use Otter defaults: 4840, 4841, and 48400.
      */
     opcuaPorts?: number[] | null;
+    /**
+     * Query OTserver Micro-Otter host inventory agents over PQ-TLS 1.3 (HTTPS GET /api/v1/all). Requires a scanner advertising the micro-otter-v1 capability and a CA certificate or pinned SHA-256 fingerprint.
+     */
+    microOtter?: boolean | null;
+    /**
+     * TCP port for Micro-Otter HTTPS queries (default 7984).
+     */
+    microOtterPort?: number | null;
+    /**
+     * Authentication mode required by target Micro-Otter agents. Store passwords or mTLS client credentials in the write-only Credentials section below.
+     */
+    microOtterAuthMode?: ('none' | 'password' | 'mtls_pq') | null;
+    /**
+     * Optional IPv4 addresses or CIDR ranges to query for Micro-Otter. Leave empty to query the scan targets above.
+     */
+    microOtterTargets?: string[] | null;
+    /**
+     * Per-host HTTPS request timeout in seconds, from 1 to 120 (default 10).
+     */
+    microOtterTimeoutSeconds?: number | null;
+    /**
+     * PEM-encoded ML-DSA-65 CA bundle used to verify Micro-Otter agent certificates.
+     */
+    microOtterCaPem?: string | null;
+    /**
+     * Map IPv4 addresses (or "*" as a fallback) to 64-character hex SHA-256 leaf certificate fingerprints (colons optional).
+     */
+    microOtterPinnedFingerprints?:
+      | {
+          [k: string]: unknown;
+        }
+      | unknown[]
+      | string
+      | number
+      | boolean
+      | null;
   };
   /**
    * Optional human-quality overrides, applied to every imported asset. Saved with each run.
@@ -2937,6 +2975,13 @@ export interface OtterProfilesSelect<T extends boolean = true> {
         adsTargetNetIds?: T;
         adsPorts?: T;
         opcuaPorts?: T;
+        microOtter?: T;
+        microOtterPort?: T;
+        microOtterAuthMode?: T;
+        microOtterTargets?: T;
+        microOtterTimeoutSeconds?: T;
+        microOtterCaPem?: T;
+        microOtterPinnedFingerprints?: T;
       };
   assetOverrides?:
     | T

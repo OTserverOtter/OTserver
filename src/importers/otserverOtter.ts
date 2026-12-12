@@ -9,8 +9,19 @@ import {
   type ImportResult,
 } from './types'
 import { normalizeMAC } from '../domain/network'
-import { endpointEvidence, expandPhysicalEvidence, serviceEvidence } from '../identity/evidence'
+import {
+  endpointEvidence,
+  expandPhysicalEvidence,
+  serviceEvidence,
+  type EndpointEvidence,
+} from '../identity/evidence'
 import { text } from '../identity/keys'
+import {
+  findRawMicroOtterInventory,
+  mapMicroOtterInventoryFields,
+  microOtterEndpointEvidence,
+  validateMicroOtterInventoryV1,
+} from './microOtter'
 
 const macPattern = /^(?:[0-9A-F]{2}:){5}[0-9A-F]{2}$/
 const uuidPattern = /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i
@@ -27,6 +38,7 @@ const sources: Record<string, DataQuality> = {
   https: 'low',
   iec61850: 'medium',
   lldp: 'medium',
+  'micro-otter': 'high',
   'modbus-tcp': 'medium',
   netbios: 'medium',
   'niagara-fox': 'medium',
@@ -47,6 +59,7 @@ const allowedFields = new Set([
   'versionComponent',
   'catalogNumber',
   'description',
+  'endpointProtection',
   'firmwareVersion',
   'gatewayAddress',
   'hardwareVersion',
@@ -74,7 +87,7 @@ const allowedProtocols = new Set<string>(importedProtocols)
 const textFields = new Set(
   [...allowedFields].filter((field) => !['osAccuracy', 'protocols'].includes(field)),
 )
-const secretKey = /community|password|secret/i
+const secretKey = /community|password|secret|private[-_]?key|client[-_]?key/i
 
 export const MAX_OTTER_IMPORT_FILE_SIZE = 500 * 1024 * 1024
 
@@ -340,7 +353,10 @@ export const parseOTserverOtter = (input: string): ImportResult => {
         if (fields.macAddress === undefined) fields.macAddress = identity
 
         const raw = record(observation.raw)
-        const serialClaim = source === 'profinet-dcp' ? {} : record(raw.serialClaim)
+        const serialClaim =
+          source === 'profinet-dcp' || source === 'self-report' || source === 'micro-otter'
+            ? {}
+            : record(raw.serialClaim)
         const physicalEntities = array(raw.physicalEntities).map(record)
         const snmpRoots = physicalEntities.filter(
           (entity) => !text(entity.parentRef) && ['chassis', 'stack'].includes(text(entity.class)),
@@ -441,6 +457,53 @@ export const parseOTserverOtter = (input: string): ImportResult => {
             ...modules.map((module) => module.imHardwareRevision),
           )
         }
+        if (source === 'micro-otter' || source === 'self-report') {
+          const hasEmbeddedInventory =
+            Object.hasOwn(raw, 'microOtterInventory') && raw.microOtterInventory !== undefined
+          const candidateInventory = hasEmbeddedInventory
+            ? raw.microOtterInventory
+            : findRawMicroOtterInventory(raw)
+          if (source === 'micro-otter' && !candidateInventory) {
+            throw new Error(
+              `devices[${index}].observations[${observationIndex}].raw.microOtterInventory is required for micro-otter observations.`,
+            )
+          }
+          if (candidateInventory !== undefined) {
+            const checked = validateMicroOtterInventoryV1(candidateInventory)
+            if (!checked.valid) {
+              throw new Error(
+                `devices[${index}].observations[${observationIndex}].raw.microOtterInventory is invalid: ${checked.error}`,
+              )
+            }
+            const mapped = mapMicroOtterInventoryFields(checked.document, {
+              primaryIP: typeof fields.ipAddress === 'string' ? fields.ipAddress : undefined,
+              primaryMAC: identity,
+            })
+            for (const [field, value] of Object.entries(mapped)) {
+              if (field === 'osAccuracy') {
+                if (typeof value === 'number') {
+                  if (fields.osAccuracy === undefined) fields.osAccuracy = value
+                  if (mergeFields.osAccuracy === undefined) mergeFields.osAccuracy = value
+                }
+              } else if (allowedFields.has(field)) {
+                addTextField(fields, mergeFields, field, value)
+              }
+            }
+          }
+          const existingProtocols = Array.isArray(mergeFields.protocols)
+            ? (mergeFields.protocols as string[])
+            : []
+          if (!existingProtocols.includes(source)) {
+            const nextProtocols = [...existingProtocols, source]
+            mergeFields.protocols = nextProtocols
+            if (Array.isArray(fields.protocols)) {
+              if (!fields.protocols.includes(source))
+                fields.protocols = [...fields.protocols, source]
+            } else {
+              fields.protocols = nextProtocols
+            }
+          }
+        }
         applyDescriptionFields(fields, mergeFields, fields.description)
         return {
           fields,
@@ -460,12 +523,29 @@ export const parseOTserverOtter = (input: string): ImportResult => {
       (result, observation) => ({ ...result, ...(observation.mergeFields || observation.fields) }),
       {} as Record<string, unknown>,
     )
+    const endpoints: EndpointEvidence[] = [...endpointEvidence(device)]
+    const seenEndpointMACs = new Set(
+      endpoints.map((ep) => ep.macAddress).filter((value): value is string => Boolean(value)),
+    )
+    for (const observation of observations) {
+      if (observation.source !== 'micro-otter' && observation.source !== 'self-report') continue
+      const candidate = findRawMicroOtterInventory(observation.raw)
+      if (!candidate) continue
+      const checked = validateMicroOtterInventoryV1(candidate)
+      if (!checked.valid) continue
+      for (const extra of microOtterEndpointEvidence(checked.document, observation.source)) {
+        if (extra.macAddress && !seenEndpointMACs.has(extra.macAddress)) {
+          seenEndpointMACs.add(extra.macAddress)
+          endpoints.push(extra)
+        }
+      }
+    }
     return expandPhysicalEvidence({
       ...preferred,
       macAddress: identity,
       name: typeof preferred.name === 'string' && preferred.name ? preferred.name : identity,
       observations,
-      endpoints: endpointEvidence(device),
+      endpoints,
       services: serviceEvidence(device),
     } as ImportedAsset)
   })
@@ -485,6 +565,21 @@ export const parseOTserverOtter = (input: string): ImportResult => {
       throw new Error(`unresolved[${index}].observedAt is invalid.`)
     const source =
       typeof value.source === 'string' && value.source in sources ? value.source : 'unknown'
+    if (source === 'micro-otter' || source === 'self-report') {
+      const unresolvedRaw = record(value.raw)
+      const unresolvedInventory =
+        Object.hasOwn(unresolvedRaw, 'microOtterInventory') &&
+        unresolvedRaw.microOtterInventory !== undefined
+          ? unresolvedRaw.microOtterInventory
+          : findRawMicroOtterInventory(unresolvedRaw)
+      if (unresolvedInventory !== undefined) {
+        const checked = validateMicroOtterInventoryV1(unresolvedInventory)
+        if (!checked.valid)
+          throw new Error(
+            `unresolved[${index}].raw.microOtterInventory is invalid: ${checked.error}`,
+          )
+      }
+    }
     const evidence = expandPhysicalEvidence({
       name: 'Unresolved protocol target',
       observations: [

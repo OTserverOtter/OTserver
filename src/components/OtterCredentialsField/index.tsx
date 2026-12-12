@@ -24,14 +24,24 @@ type SnmpEntry = {
   privacyPassword: string
 }
 type OpcuaEntry = { username: string; password: string }
+type MicroOtterEntry = {
+  authMode: 'password' | 'mtls_pq'
+  username: string
+  password: string
+  clientCertPem: string
+  clientKeyPem: string
+}
 type CredentialSummary = {
   id: string
-  type: 'snmp' | 'opcua' | 'opcua-fallback'
+  type: 'snmp' | 'opcua' | 'opcua-fallback' | 'micro-otter'
   version?: string
   username?: string
   contextName?: string
   authProtocol?: string
   privacyProtocol?: string
+  authMode?: string
+  clientCertConfigured?: string
+  passwordConfigured?: string
 }
 type CredentialState = {
   credentialsConfigured: boolean
@@ -48,6 +58,31 @@ const emptySnmp = (): SnmpEntry => ({
   privacyProtocol: '',
   privacyPassword: '',
 })
+const emptyMicroOtter = (authMode: 'password' | 'mtls_pq' = 'password'): MicroOtterEntry => ({
+  authMode,
+  username: authMode === 'password' ? 'otter' : '',
+  password: '',
+  clientCertPem: '',
+  clientKeyPem: '',
+})
+const textarea = (
+  label: string,
+  value: string,
+  onChange: (value: string) => void,
+  placeholder?: string,
+) => (
+  <label className="otter-credentials__field">
+    {label}
+    <textarea
+      autoComplete="off"
+      className="field-type__input"
+      onChange={(event) => onChange(event.target.value)}
+      placeholder={placeholder}
+      rows={4}
+      value={value}
+    />
+  </label>
+)
 const input = (label: string, value: string, onChange: (value: string) => void, type = 'text') => (
   <label className="otter-credentials__field">
     {label}
@@ -86,6 +121,7 @@ const OtterCredentialsField: UIFieldClientComponent = ({ readOnly }) => {
   const [opcua, setOpcua] = useState<OpcuaEntry[]>([])
   const [opcuaUsername, setOpcuaUsername] = useState('')
   const [opcuaPassword, setOpcuaPassword] = useState('')
+  const [microOtter, setMicroOtter] = useState<MicroOtterEntry[]>([])
   const [message, setMessage] = useState('')
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
@@ -141,14 +177,30 @@ const OtterCredentialsField: UIFieldClientComponent = ({ readOnly }) => {
       )
       .filter((entry) => Object.keys(entry).length > 1)
     const opcuaCredentials = opcua.filter((item) => item.username || item.password)
+    const microOtterCredentials = microOtter
+      .map((entry) =>
+        entry.authMode === 'mtls_pq'
+          ? {
+              authMode: 'mtls_pq',
+              ...(entry.clientCertPem.trim() ? { clientCertPem: entry.clientCertPem.trim() } : {}),
+              ...(entry.clientKeyPem.trim() ? { clientKeyPem: entry.clientKeyPem.trim() } : {}),
+            }
+          : {
+              authMode: 'password',
+              ...(entry.username ? { username: entry.username } : {}),
+              ...(entry.password ? { password: entry.password } : {}),
+            },
+      )
+      .filter((entry) => Object.keys(entry).length > 1)
     const credentials = {
       ...(settings.length ? { snmp: settings } : {}),
       ...(opcuaCredentials.length ? { opcuaCredentials } : {}),
       ...(opcuaUsername ? { opcuaUsername } : {}),
       ...(opcuaPassword ? { opcuaPassword } : {}),
+      ...(microOtterCredentials.length ? { microOtterCredentials } : {}),
     }
     if (action === 'add' && !Object.keys(credentials).length)
-      return setError('Add at least one SNMP or OPC UA credential before saving.')
+      return setError('Add at least one SNMP, OPC UA, or Micro-Otter credential before saving.')
     if (action === 'replace' && !replacement)
       return setError('Select a stored credential to replace.')
     if (action === 'remove' && !entry) return setError('Select a stored credential to remove.')
@@ -158,12 +210,14 @@ const OtterCredentialsField: UIFieldClientComponent = ({ readOnly }) => {
         ? settings[0]
         : replacement?.type === 'opcua'
           ? opcuaCredentials[0]
-          : replacement
-            ? {
-                ...(opcuaUsername ? { opcuaUsername } : {}),
-                ...(opcuaPassword ? { opcuaPassword } : {}),
-              }
-            : undefined
+          : replacement?.type === 'micro-otter'
+            ? microOtterCredentials[0]
+            : replacement
+              ? {
+                  ...(opcuaUsername ? { opcuaUsername } : {}),
+                  ...(opcuaPassword ? { opcuaPassword } : {}),
+                }
+              : undefined
     if (
       action === 'replace' &&
       (!replacementCredentials || !Object.keys(replacementCredentials).length)
@@ -201,6 +255,7 @@ const OtterCredentialsField: UIFieldClientComponent = ({ readOnly }) => {
       setOpcua([])
       setOpcuaUsername('')
       setOpcuaPassword('')
+      setMicroOtter([])
       setReplacement(undefined)
       setEditorOpen(false)
       setMessage(
@@ -258,6 +313,16 @@ const OtterCredentialsField: UIFieldClientComponent = ({ readOnly }) => {
     setOpcua(entry.type === 'opcua' ? [{ username: entry.username || '', password: '' }] : [])
     setOpcuaUsername(entry.type === 'opcua-fallback' ? entry.username || '' : '')
     setOpcuaPassword('')
+    setMicroOtter(
+      entry.type === 'micro-otter'
+        ? [
+            {
+              ...emptyMicroOtter(entry.authMode === 'mtls_pq' ? 'mtls_pq' : 'password'),
+              username: entry.username || '',
+            },
+          ]
+        : [],
+    )
     setEditorOpen(true)
   }
 
@@ -266,13 +331,14 @@ const OtterCredentialsField: UIFieldClientComponent = ({ readOnly }) => {
     setOpcua([])
     setOpcuaUsername('')
     setOpcuaPassword('')
+    setMicroOtter([])
     setReplacement(undefined)
     setEditorOpen(false)
   }
 
   return (
     <fieldset className="otter-credentials">
-      <legend>SNMP and OPC UA credentials</legend>
+      <legend>SNMP, OPC UA, and Micro-Otter credentials</legend>
       <p>
         {!id
           ? 'New configurations start with an SNMP v2c credential. Save the configuration to manage or clear this default.'
@@ -302,12 +368,18 @@ const OtterCredentialsField: UIFieldClientComponent = ({ readOnly }) => {
                 ? `SNMP ${entry.version || 'auto'}`
                 : entry.type === 'opcua'
                   ? 'OPC UA'
-                  : 'OPC UA fallback'
+                  : entry.type === 'micro-otter'
+                    ? `Micro-Otter (${entry.authMode === 'mtls_pq' ? 'mTLS PQ' : entry.authMode || 'password'})`
+                    : 'OPC UA fallback'
             return (
               <article className="otter-credentials__stored" key={entry.id}>
                 <div>
                   <strong>{label}</strong>
                   {entry.username ? <p>Username: {entry.username}</p> : null}
+                  {entry.passwordConfigured ? <p>Password: Configured</p> : null}
+                  {entry.clientCertConfigured ? (
+                    <p>Client certificate and key: Configured</p>
+                  ) : null}
                   {entry.contextName ? <p>Context: {entry.contextName}</p> : null}
                   {entry.authProtocol ? (
                     <p>Authentication: {entry.authProtocol.toUpperCase()}</p>
@@ -360,7 +432,7 @@ const OtterCredentialsField: UIFieldClientComponent = ({ readOnly }) => {
             <ConfirmationModal
               modalSlug="otter-clear-credentials"
               heading="Clear all credentials?"
-              body="All stored SNMP and OPC UA credentials will be removed and cannot be recovered."
+              body="All stored SNMP, OPC UA, and Micro-Otter credentials will be removed and cannot be recovered."
               confirmLabel="Clear all credentials now"
               onConfirm={() => void save('clear')}
             />
@@ -380,7 +452,9 @@ const OtterCredentialsField: UIFieldClientComponent = ({ readOnly }) => {
           ) : null}
           {editorOpen && id ? (
             <>
-              {replacement?.type !== 'opcua' && replacement?.type !== 'opcua-fallback' ? (
+              {replacement?.type !== 'opcua' &&
+              replacement?.type !== 'opcua-fallback' &&
+              replacement?.type !== 'micro-otter' ? (
                 <section className="otter-credentials__section">
                   <h4>SNMP</h4>
                   {replacement ? (
@@ -517,7 +591,9 @@ const OtterCredentialsField: UIFieldClientComponent = ({ readOnly }) => {
                 </section>
               ) : null}
 
-              {replacement?.type !== 'snmp' && replacement?.type !== 'opcua-fallback' ? (
+              {replacement?.type !== 'snmp' &&
+              replacement?.type !== 'opcua-fallback' &&
+              replacement?.type !== 'micro-otter' ? (
                 <section className="otter-credentials__section">
                   <h4>OPC UA</h4>
                   {replacement ? (
@@ -586,6 +662,107 @@ const OtterCredentialsField: UIFieldClientComponent = ({ readOnly }) => {
                     {input('Fallback username', opcuaUsername, setOpcuaUsername)}
                     {input('Fallback password', opcuaPassword, setOpcuaPassword, 'password')}
                   </div>
+                </section>
+              ) : null}
+
+              {!replacement || replacement.type === 'micro-otter' ? (
+                <section className="otter-credentials__section">
+                  <h4>Micro-Otter</h4>
+                  {replacement ? (
+                    <p>
+                      Enter a new password or client certificate/private key pair. Stored secrets
+                      cannot be recovered.
+                    </p>
+                  ) : null}
+                  {microOtter.map((entry, index) => (
+                    <div className="otter-credentials__entry" key={index}>
+                      <label className="otter-credentials__field">
+                        Authentication mode
+                        <select
+                          className="field-type__input"
+                          onChange={(event) => {
+                            const nextMode =
+                              event.target.value === 'mtls_pq' ? 'mtls_pq' : 'password'
+                            setMicroOtter((items) =>
+                              items.map((item, i) =>
+                                i === index ? { ...item, authMode: nextMode } : item,
+                              ),
+                            )
+                          }}
+                          value={entry.authMode}
+                        >
+                          <option value="password">Password (HTTP Basic over PQ-TLS)</option>
+                          <option value="mtls_pq">Mutual PQ-TLS (ML-DSA-65 client cert)</option>
+                        </select>
+                      </label>
+                      {entry.authMode === 'password' ? (
+                        <>
+                          {input('Username', entry.username, (username) =>
+                            setMicroOtter((items) =>
+                              items.map((item, i) => (i === index ? { ...item, username } : item)),
+                            ),
+                          )}
+                          {input(
+                            'Password',
+                            entry.password,
+                            (password) =>
+                              setMicroOtter((items) =>
+                                items.map((item, i) =>
+                                  i === index ? { ...item, password } : item,
+                                ),
+                              ),
+                            'password',
+                          )}
+                        </>
+                      ) : (
+                        <>
+                          {textarea(
+                            'Client certificate (PEM)',
+                            entry.clientCertPem,
+                            (clientCertPem) =>
+                              setMicroOtter((items) =>
+                                items.map((item, i) =>
+                                  i === index ? { ...item, clientCertPem } : item,
+                                ),
+                              ),
+                            '-----BEGIN CERTIFICATE-----',
+                          )}
+                          {textarea(
+                            'Client private key (PEM)',
+                            entry.clientKeyPem,
+                            (clientKeyPem) =>
+                              setMicroOtter((items) =>
+                                items.map((item, i) =>
+                                  i === index ? { ...item, clientKeyPem } : item,
+                                ),
+                              ),
+                            '-----BEGIN PRIVATE KEY-----',
+                          )}
+                        </>
+                      )}
+                      {!replacement ? (
+                        <Button
+                          buttonStyle="secondary"
+                          onClick={() =>
+                            setMicroOtter((items) => items.filter((_, i) => i !== index))
+                          }
+                          type="button"
+                        >
+                          Remove Micro-Otter credential
+                        </Button>
+                      ) : null}
+                    </div>
+                  ))}
+                  {!replacement ? (
+                    <Button
+                      buttonStyle="secondary"
+                      disabled={microOtter.length >= 8}
+                      onClick={() => setMicroOtter((items) => [...items, emptyMicroOtter()])}
+                      type="button"
+                    >
+                      Add Micro-Otter credential
+                    </Button>
+                  ) : null}
                 </section>
               ) : null}
 
