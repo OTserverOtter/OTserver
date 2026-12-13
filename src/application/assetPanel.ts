@@ -1,11 +1,17 @@
 import type { Payload, TypedUser } from 'payload'
 import type { Asset } from '../payload-types'
 import { assetHistoryScope } from '../identity/relationships'
-import { extractMicroOtterInventory, type MicroOtterInventoryV1 } from '../importers/microOtter'
+import {
+  extractMicroOtterInventory,
+  extractMicroOtterLastSuccess,
+  type MicroOtterInventoryV1,
+  type MicroOtterLastSuccess,
+} from '../importers/microOtter'
 import { loadAssetVulnerabilityReviews } from '../vulnerabilities/reviews'
 
 export type AssetHostInventory = {
   inventory: MicroOtterInventoryV1
+  lastSuccess?: MicroOtterLastSuccess
   observedAt: string
   source: string
 }
@@ -161,6 +167,7 @@ export const loadAssetPanel = async ({
     if (inventory) {
       hostInventory = {
         inventory,
+        lastSuccess: extractMicroOtterLastSuccess(observation.raw),
         observedAt: observation.observedAt,
         source: observation.source,
       }

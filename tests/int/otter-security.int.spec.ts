@@ -30,10 +30,12 @@ import {
   requireOtterScanner,
   scannerIDFromRequest,
   tokenDigest,
+  validateInternalMicroOtterConfig,
   validateOtterConfiguration,
   validateOtterCredentials,
 } from '../../src/otter/security'
 import { cronForSchedule, dueOccurrence, validateScheduleInput } from '../../src/otter/scheduling'
+import { testMicroOtterCertificate, testMicroOtterKey } from '../fixtures/microOtterCertificates'
 
 const encryptionKey = 'a'.repeat(64)
 
@@ -286,7 +288,7 @@ describe('Otter security and scheduling boundaries', () => {
     expect(() => validateOtterConfiguration({ targets: ['192.0.2.1'], adsPorts: [65536] })).toThrow(
       /ADS AMS ports/i,
     )
-    const testCaPem = '-----BEGIN CERTIFICATE-----\nMIIBTEST\n-----END CERTIFICATE-----'
+    const testCaPem = `${testMicroOtterCertificate}\n${testMicroOtterCertificate}`
     const testFingerprint = 'a'.repeat(64)
     expect(
       validateOtterConfiguration({
@@ -329,6 +331,21 @@ describe('Otter security and scheduling boundaries', () => {
     expect(() =>
       validateOtterConfiguration({ targets: ['192.0.2.1'], microOtterCaPem: 'not-a-pem' }),
     ).toThrow(/PEM/i)
+    for (const invalidBundle of [
+      `${testCaPem}${testMicroOtterKey()}`,
+      `${testCaPem}trailing text`,
+      `${testCaPem}-----BEGIN CERTIFICATE-----\nMIIBTEST\n-----END CERTIFICATE-----`,
+    ]) {
+      expect(() =>
+        validateOtterConfiguration({ targets: ['192.0.2.1'], microOtterCaPem: invalidBundle }),
+      ).toThrow(/only valid PEM certificate blocks/)
+      expect(() => validateInternalMicroOtterConfig({ clientCaPem: invalidBundle })).toThrow(
+        /only valid PEM certificate blocks/,
+      )
+    }
+    expect(validateInternalMicroOtterConfig({ clientCaPem: testCaPem })).toEqual({
+      clientCaPem: testCaPem,
+    })
     expect(() =>
       validateOtterConfiguration({
         targets: ['192.0.2.1'],
@@ -369,8 +386,8 @@ describe('Otter security and scheduling boundaries', () => {
     expect(() => validateOtterCredentials({ snmp: [{ privacyProtocol: 'aes128' }] })).toThrow(
       /invalid/i,
     )
-    const testCertPem = '-----BEGIN CERTIFICATE-----\nMIIBCERT\n-----END CERTIFICATE-----'
-    const testKeyPem = '-----BEGIN PRIVATE KEY-----\nMIIBKEY\n-----END PRIVATE KEY-----'
+    const testCertPem = testMicroOtterCertificate
+    const testKeyPem = testMicroOtterKey()
     expect(
       validateOtterCredentials({
         microOtterCredentials: [
@@ -379,6 +396,15 @@ describe('Otter security and scheduling boundaries', () => {
         ],
       }),
     ).toHaveProperty('microOtterCredentials')
+    expect(() =>
+      validateOtterCredentials({
+        microOtterCredentials: {
+          authMode: 'mtls_pq',
+          clientCertPem: testCertPem,
+          clientKeyPem: testMicroOtterKey('cd'),
+        },
+      }),
+    ).toThrow(/matching unencrypted PKCS#8 private key/)
     expect(() =>
       validateOtterCredentials({
         microOtterCredentials: { authMode: 'password', username: 'bad:user', password: 'secret' },
@@ -449,6 +475,35 @@ describe('Otter security and scheduling boundaries', () => {
       community: { after: '[REDACTED]' },
       encryptedCredentials: { after: '[REDACTED]' },
       snmpAuthPassword: { after: '[REDACTED]' },
+    })
+  })
+
+  it('redacts nested session and token fields even when their names are allowed in scan evidence', () => {
+    const snapshot = (name: string) => ({
+      raw: {
+        observations: [
+          {
+            name,
+            sessionResponseHex: `${name}-session`,
+            userTokenPolicies: [{ value: `${name}-policy` }],
+            userTokenTypes: [`${name}-token`],
+          },
+        ],
+      },
+    })
+    const redacted = (name: string) => ({
+      observations: [
+        {
+          name,
+          sessionResponseHex: '[REDACTED]',
+          userTokenPolicies: '[REDACTED]',
+          userTokenTypes: '[REDACTED]',
+        },
+      ],
+    })
+
+    expect(getAuditChanges(snapshot('previous'), snapshot('current'))).toEqual({
+      raw: { before: redacted('previous'), after: redacted('current') },
     })
   })
 

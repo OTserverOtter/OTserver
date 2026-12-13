@@ -83,10 +83,22 @@ canonical `micro-otter.inventory` v1 schema for the scanner host itself.
   `configuration.microOtterCaPem` (ML-DSA-65 CA bundle) or
   `configuration.microOtterPinnedFingerprints` (IPv4 or `"*"` mapped to a 64-hex SHA-256 leaf
   fingerprint). Trust-all / insecure TLS modes are never allowed.
+- **Endpoint security metadata**: `GET /` advertises `Micro-Otter-Encryption: pq-tls-1.3` and
+  `Micro-Otter-Auth-Mode: none`, `password`, or `mtls_pq`. Otter reads the headers only over
+  verified PQ-TLS and sends no Basic credentials on this request. A server using mTLS still
+  requires a valid client certificate to serve `GET /`. An advertised mode must match an explicit
+  configuration. Older agents that omit both headers still work with the configured auth mode
+  and the same TLS checks. For legacy targets with mixed credentials, select the target's mode
+  explicitly; without a selection Otter uses the first configured mode and retries only within it.
 - **Authentication and encrypted credentials**: Select `configuration.microOtterAuthMode` (`none`,
   `password`, or `mtls_pq`). Password and `mtls_pq` modes require matching write-only entries in
   `microOtterCredentials` via `POST /api/otter/v1/profiles/{id}/credentials` (encrypted with
-  `OTSERVER_OTTER_ENCRYPTION_KEY`, never returned to profile reads or audit logs).
+  `OTSERVER_OTTER_ENCRYPTION_KEY`, never returned to profile reads or audit logs). A new run
+  snapshots only the credentials for its selected mode, or none for `none`. Changing the mode
+  leaves the stored credentials available for future runs. The default password username is
+  `otter` for new standalone and embedded agents and for Otter queries with no username supplied.
+  Existing configured usernames are retained; enter the existing username when querying an agent
+  set up with a different value.
 - **Target scope and limits**: Optional `configuration.microOtterTargets` restricts queries to
   specific IPv4 addresses or CIDR ranges (otherwise scan targets are used). Optional
   `configuration.microOtterPort` (`1..65535`, default `7984`) and
@@ -102,13 +114,19 @@ canonical `micro-otter.inventory` v1 schema for the scanner host itself.
     Configuration → Self-report (Internal Micro-Otter collector)** to toggle collected inventory
     sections (`identity`, `hardware`, `os`, `network`, `software`, `security`) and optional
     dot-path `excludeFields`.
-  - **Embedded PQ-TLS agent (`otter-scanners.internalMicroOtter`)**: Scanners advertising
-    `internal-micro-otter-v1` receive an `internalMicroOtter` policy on idle polls to auto-init and
-    run/stop their embedded PQ-TLS 1.3 Micro-Otter server (port, listen addresses, allowed CIDR
-    networks, auth mode defaulting to `password`, sections, and `excludeFields`). Passwords are
-    stored encrypted via `POST /api/otter/v1/scanners/{id}/internal-micro-otter-credentials` and
-    never returned to human reads. Scanners report runtime status and ML-DSA-65 certificate SHA-256
-    fingerprint back during polling.
+  - **Embedded PQ-TLS agent (`otter-scanners.internalMicroOtter`)**: The `internalMicroOtter`
+    policy configures the embedded server's port, listen addresses, allowed CIDR networks,
+    authentication, inventory sections, and `excludeFields`. Scanners advertising
+    `internal-micro-otter-lease-v1` receive an `internalMicroOtterLease` (`revision`, `expiresAt`)
+    on polls and run heartbeats. The lease lasts one hour and can be renewed without resending the
+    policy once the scanner reports the applied revision. Expiry or a failed refresh marks the
+    policy stale while the embedded listener continues with its last applied configuration. An
+    explicit disable stops it. Older `internal-micro-otter-v1` scanners receive policies on idle
+    polls only. Passwords are stored encrypted via
+    `POST /api/otter/v1/scanners/{id}/internal-micro-otter-credentials` and never returned to human
+    reads. Clearing the password disables password-mode listeners and removes the managed password
+    file on the scanner. Scanner records show the reported lease, runtime state, and ML-DSA-65
+    certificate fingerprint.
 
 ## Passive discovery between scans
 

@@ -1,7 +1,7 @@
 'use client'
 
 import { Banner, Button, useConfig, useDocumentInfo } from '@payloadcms/ui'
-import { useCallback, useEffect, useState } from 'react'
+import { useEffect, useState } from 'react'
 import type { UIFieldClientComponent } from 'payload'
 
 type StatusResponse = {
@@ -25,21 +25,22 @@ const OtterInternalMicroOtterPasswordField: UIFieldClientComponent = () => {
 
   const endpoint = `${api}/otter/v1/scanners/${encodeURIComponent(scannerID)}/internal-micro-otter-credentials`
 
-  const loadStatus = useCallback(async () => {
+  useEffect(() => {
     if (!scannerID) return
-    try {
-      const res = await fetch(endpoint, { cache: 'no-store' })
-      if (!res.ok) return
-      const data = (await res.json()) as StatusResponse
-      setConfigured(Boolean(data.configured))
-    } catch {
-      // Ignore transient load errors.
+    let active = true
+    void fetch(endpoint, { cache: 'no-store' })
+      .then(async (res) => {
+        if (!res.ok) return
+        const data = (await res.json()) as StatusResponse
+        if (active) setConfigured(Boolean(data.configured))
+      })
+      .catch(() => {
+        // Ignore transient load errors.
+      })
+    return () => {
+      active = false
     }
   }, [endpoint, scannerID])
-
-  useEffect(() => {
-    void loadStatus()
-  }, [loadStatus])
 
   if (!scannerID) {
     return (

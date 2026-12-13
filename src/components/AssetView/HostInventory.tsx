@@ -1,17 +1,50 @@
 import type { ReactNode } from 'react'
 import { formatDateTime } from '@/components/labels'
-import type {
-  MicroOtterHardware,
-  MicroOtterInventoryV1,
-  MicroOtterSecurity,
-  MicroOtterTpm,
-} from '@/importers/microOtter'
+import type { MicroOtterInventoryV1, MicroOtterLastSuccess } from '@/importers/microOtter'
 import HostSoftwareTable from './HostSoftwareTable'
 
 export type HostInventorySnapshot = {
   inventory: MicroOtterInventoryV1
+  lastSuccess?: MicroOtterLastSuccess
   observedAt: string
   source: string
+}
+
+type MicroOtterHardware = NonNullable<MicroOtterInventoryV1['hardware']>
+type MicroOtterSecurity = NonNullable<MicroOtterInventoryV1['security']>
+type MicroOtterTpm = MicroOtterHardware['tpm']
+type InventorySection = keyof MicroOtterLastSuccess
+
+const sectionLabels: Record<InventorySection, string> = {
+  identity: 'Host identity',
+  hardware: 'Hardware',
+  os: 'Operating system',
+  network: 'Network',
+  software: 'Installed software',
+  security: 'Security',
+  custom: 'Custom inventory',
+}
+
+const statusLabels = {
+  disabled: 'Disabled',
+  error: 'Collection failed',
+  ok: 'Collected',
+  partial: 'Partially collected',
+  pending: 'Pending',
+  stale: 'Stale (retained values)',
+  unsupported: 'Unsupported',
+}
+
+export const hostSectionFreshness = (
+  snapshot: HostInventorySnapshot,
+  section: InventorySection,
+) => {
+  const state = snapshot.inventory.status?.[section]
+  const lastSuccess = snapshot.lastSuccess?.[section]
+  const label = state ? statusLabels[state] : 'Collection status unknown'
+  return lastSuccess
+    ? `${label} · Last successful collection: ${formatDateTime(lastSuccess)}`
+    : label
 }
 
 const cell = (value?: ReactNode) => value || '—'
@@ -86,10 +119,12 @@ export function HostHardwareSummary({
   hardware,
   source,
   observedAt,
+  freshness,
 }: {
   hardware?: MicroOtterHardware
   observedAt: string
   source: string
+  freshness?: string
 }) {
   if (!hardware) return null
   const cpuSummary = hardware.cpu
@@ -132,7 +167,7 @@ export function HostHardwareSummary({
       <div className="asset-view__section-heading">
         <h2>Host hardware inventory</h2>
         <span>
-          {source} · {formatDateTime(observedAt)}
+          {source} · {freshness || formatDateTime(observedAt)}
         </span>
       </div>
       <DetailList
@@ -190,11 +225,15 @@ export function HostSecuritySummary({
   hardwareTpm,
   source,
   observedAt,
+  freshness,
+  hardwareFreshness,
 }: {
   hardwareTpm?: MicroOtterTpm
   observedAt: string
   security?: MicroOtterSecurity
   source: string
+  freshness?: string
+  hardwareFreshness?: string
 }) {
   if (!security) return null
   const tpm = security.tpm || hardwareTpm
@@ -245,13 +284,19 @@ export function HostSecuritySummary({
       <div className="asset-view__section-heading">
         <h2>Host security posture</h2>
         <span>
-          {source} · {formatDateTime(observedAt)}
+          {source} · {freshness || formatDateTime(observedAt)}
         </span>
       </div>
       <DetailList
         details={[
           { label: 'UEFI Secure Boot', value: formatBool(security.secure_boot) },
-          { label: 'TPM', value: formatTpm(tpm) },
+          {
+            label: !security.tpm && hardwareTpm ? 'TPM (from hardware inventory)' : 'TPM',
+            value:
+              !security.tpm && hardwareTpm && hardwareFreshness
+                ? [formatTpm(tpm), hardwareFreshness].filter(Boolean).join(' · ')
+                : formatTpm(tpm),
+          },
           { label: 'Firewall', value: firewallText, wide: true },
           { label: 'Disk encryption', value: diskEncryptionText, wide: true },
           { label: 'OS updates', value: osUpdatesText, wide: true },
@@ -312,9 +357,11 @@ export default function HostInventory({ snapshot }: { snapshot?: HostInventorySn
   const { agent, custom, hardware, identity, network, os, overrides, security, software, status } =
     inventory
 
-  const statusEntries = status
-    ? Object.entries(status).filter(([, state]) => typeof state === 'string')
-    : []
+  const sections = Object.keys(sectionLabels) as InventorySection[]
+  const statusEntries = sections.filter(
+    (section) =>
+      status?.[section] || inventory[section] !== undefined || snapshot.lastSuccess?.[section],
+  )
   const customEntries = custom ? Object.entries(custom) : []
   const overrideEntries = overrides ? Object.entries(overrides) : []
 
@@ -340,13 +387,11 @@ export default function HostInventory({ snapshot }: { snapshot?: HostInventorySn
               label: 'Installed software count',
               value: software ? `${software.length}` : 'Not collected',
             },
-            {
-              label: 'Collector status',
-              value: statusEntries.length
-                ? statusEntries.map(([section, state]) => `${section}: ${state}`).join(' · ')
-                : undefined,
+            ...statusEntries.map((section) => ({
+              label: `${sectionLabels[section]} collection`,
+              value: hostSectionFreshness(snapshot, section),
               wide: true,
-            },
+            })),
           ]}
         />
       </section>
@@ -355,7 +400,7 @@ export default function HostInventory({ snapshot }: { snapshot?: HostInventorySn
         <section className="asset-view__section">
           <div className="asset-view__section-heading">
             <h2>Host identity</h2>
-            <span>SMBIOS / host</span>
+            <span>{hostSectionFreshness(snapshot, 'identity')}</span>
           </div>
           <DetailList
             details={[
@@ -382,7 +427,7 @@ export default function HostInventory({ snapshot }: { snapshot?: HostInventorySn
         <section className="asset-view__section">
           <div className="asset-view__section-heading">
             <h2>Operating system</h2>
-            <span>{os.family || 'Host OS'}</span>
+            <span>{hostSectionFreshness(snapshot, 'os')}</span>
           </div>
           <DetailList
             details={[
@@ -408,7 +453,12 @@ export default function HostInventory({ snapshot }: { snapshot?: HostInventorySn
         </section>
       ) : null}
 
-      <HostHardwareSummary hardware={hardware} observedAt={observedAt} source={source} />
+      <HostHardwareSummary
+        hardware={hardware}
+        observedAt={observedAt}
+        source={source}
+        freshness={hostSectionFreshness(snapshot, 'hardware')}
+      />
 
       {hardware?.memory_modules?.length ? (
         <section className="asset-view__section asset-view__section--wide">
@@ -482,6 +532,8 @@ export default function HostInventory({ snapshot }: { snapshot?: HostInventorySn
 
       <HostSecuritySummary
         hardwareTpm={hardware?.tpm}
+        hardwareFreshness={hostSectionFreshness(snapshot, 'hardware')}
+        freshness={hostSectionFreshness(snapshot, 'security')}
         observedAt={observedAt}
         security={security}
         source={source}
@@ -490,7 +542,7 @@ export default function HostInventory({ snapshot }: { snapshot?: HostInventorySn
       <section className="asset-view__section asset-view__section--wide">
         <div className="asset-view__section-heading">
           <h2>Installed software</h2>
-          <span>{software ? `${software.length} packages` : 'Not collected'}</span>
+          <span>{hostSectionFreshness(snapshot, 'software')}</span>
         </div>
         {software ? (
           <HostSoftwareTable items={software} />
@@ -505,7 +557,7 @@ export default function HostInventory({ snapshot }: { snapshot?: HostInventorySn
         <section className="asset-view__section asset-view__section--wide">
           <div className="asset-view__section-heading">
             <h2>Host network configuration</h2>
-            <span>{network.interfaces?.length || 0} interfaces</span>
+            <span>{hostSectionFreshness(snapshot, 'network')}</span>
           </div>
           <DetailList
             details={[

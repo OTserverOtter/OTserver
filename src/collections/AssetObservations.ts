@@ -29,7 +29,6 @@ export const AssetObservations: CollectionConfig = {
       index: true,
       maxDepth: 0,
       relationTo: 'assets',
-      required: true,
     },
     {
       name: 'import',
@@ -54,6 +53,7 @@ export const AssetObservations: CollectionConfig = {
     { name: 'interfaces', type: 'json' },
     { name: 'ports', type: 'json' },
     { name: 'raw', type: 'json' },
+    { name: 'unresolvedContext', type: 'json' },
     { name: 'warnings', type: 'json' },
   ],
   indexes: [

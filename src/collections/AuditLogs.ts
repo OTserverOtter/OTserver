@@ -16,13 +16,12 @@ import type {
 
 import { getAuthorization, hideFromNonAdmins } from '../access/authorization'
 import { relationshipID } from '../access/authorization'
+import { isSensitiveField } from '../domain/secretFields'
 
 type AuditAction = 'create' | 'custom' | 'delete' | 'login' | 'logout' | 'update'
 type Document = Record<string, unknown>
 
 const ignoredFields = new Set(['collection', 'createdAt', 'id', 'updatedAt'])
-const sensitiveField =
-  /api[-_]?key|client[-_]?key|community|credential|hash|password|private[-_]?key|salt|secret|session|token/i
 const assetSubjectFields: Record<string, string[]> = {
   'asset-identifiers': ['asset'],
   'asset-installations': ['module', 'parent'],
@@ -49,7 +48,7 @@ const canReadAuditLogs: Access = async ({ req }) => {
 
 const clean = (value: unknown): Document => {
   const json = JSON.stringify(value ?? {}, (key, item) =>
-    sensitiveField.test(key) ? '[REDACTED]' : item,
+    isSensitiveField(key) ? '[REDACTED]' : item,
   )
   return JSON.parse(json) as Document
 }

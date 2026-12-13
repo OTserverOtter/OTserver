@@ -1272,6 +1272,9 @@ export interface OtterScanner {
   internalMicroOtterStatus?: ('disabled' | 'running' | 'error') | null;
   internalMicroOtterFingerprint?: string | null;
   internalMicroOtterError?: string | null;
+  internalMicroOtterPolicyRevision?: string | null;
+  internalMicroOtterPolicyExpiresAt?: string | null;
+  internalMicroOtterPolicyStale?: boolean | null;
   updatedAt: string;
   createdAt: string;
 }
@@ -1689,7 +1692,7 @@ export interface User {
 export interface AssetObservation {
   id: string;
   site: string | Site;
-  asset: string | Asset;
+  asset?: (string | null) | Asset;
   import: string | AssetImport;
   source: string;
   endpoint?: (string | null) | NetworkEndpoint;
@@ -1732,6 +1735,15 @@ export interface AssetObservation {
     | boolean
     | null;
   raw?:
+    | {
+        [k: string]: unknown;
+      }
+    | unknown[]
+    | string
+    | number
+    | boolean
+    | null;
+  unresolvedContext?:
     | {
         [k: string]: unknown;
       }
@@ -2965,6 +2977,9 @@ export interface OtterScannersSelect<T extends boolean = true> {
   internalMicroOtterStatus?: T;
   internalMicroOtterFingerprint?: T;
   internalMicroOtterError?: T;
+  internalMicroOtterPolicyRevision?: T;
+  internalMicroOtterPolicyExpiresAt?: T;
+  internalMicroOtterPolicyStale?: T;
   updatedAt?: T;
   createdAt?: T;
 }
@@ -3223,6 +3238,7 @@ export interface AssetObservationsSelect<T extends boolean = true> {
   interfaces?: T;
   ports?: T;
   raw?: T;
+  unresolvedContext?: T;
   warnings?: T;
   updatedAt?: T;
   createdAt?: T;

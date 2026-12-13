@@ -8,6 +8,7 @@ import { describe, expect, it } from 'vitest'
 import { getPayload, handleEndpoints, type Payload } from 'payload'
 
 import { ensureAssetClass } from '../../src/collections/AssetClasses'
+import { getAuditChanges } from '../../src/collections/AuditLogs'
 import { ensureAdminRole } from '../../src/collections/UserRoles'
 import { parseOTserverOtter } from '../../src/importers/otserverOtter'
 import { validateMicroOtterInventoryV1 } from '../../src/importers/microOtter'
@@ -408,6 +409,32 @@ describe('OTserver Otter importer', () => {
     expect(() => parseOTserverOtter(JSON.stringify({ ...file, community: 'public' }))).toThrow(
       'secret-like field',
     )
+  })
+
+  it('shares secret-field filtering with scanner export validation and auditing', async () => {
+    const keys = JSON.parse(
+      await readFile(
+        new URL(
+          '../../otserver-otter/contracts/otserver-scan-v2-secret-keys.json',
+          import.meta.url,
+        ),
+        'utf8',
+      ),
+    ) as { secret: string[]; ordinary: string[] }
+    const file = mutableExport(randomMAC(), randomMAC())
+    const raw = file.devices[0].observations![0].raw as Record<string, unknown>
+    for (const [kind, names] of Object.entries(keys)) {
+      for (const name of names) {
+        raw.nested = [{ [name]: 'sample' }]
+        const parse = () => parseOTserverOtter(JSON.stringify(file))
+        if (kind === 'secret') {
+          expect(parse, name).toThrow(/secret-like field/)
+          expect(getAuditChanges({}, raw).nested.after).toEqual([{ [name]: '[REDACTED]' }])
+        } else {
+          expect(parse, name).not.toThrow()
+        }
+      }
+    }
   })
 
   it('imports Beckhoff ADS and legacy unknown HTTP observations with their source quality', () => {
@@ -2306,6 +2333,9 @@ describe('OTserver Otter importer', () => {
         architecture: 'x86_64',
       },
       software: [{ name: 'otserver-otter', version: '0.21.0', manager: 'dpkg' }],
+      network: {
+        interfaces: [{ name: 'eth0', mac: selfMAC, addresses: [{ ip: '192.0.2.50', prefix: 24 }] }],
+      },
     }
     expect(validateCanonicalMicroOtter(selfReportV2Doc)).toBe(true)
 
@@ -2380,6 +2410,14 @@ describe('OTserver Otter importer', () => {
                 listeners: [{ address: '192.0.2.80', transport: 'tcp', port: 7984 }],
                 microOtterInventory: microOtterDoc,
               },
+              warnings: [],
+            },
+            {
+              source: 'self-report',
+              observedAt,
+              macAddress: primaryMAC,
+              fields: {},
+              raw: { microOtterInventory: selfReportV2Doc },
               warnings: [],
             },
           ],
@@ -2480,6 +2518,20 @@ describe('OTserver Otter importer', () => {
       })
       importID = imported.id
       expect(imported).toMatchObject({ status: 'completed', createdAssets: 2, updatedAssets: 0 })
+      const { docs: selfReports } = await payload.find({
+        collection: 'asset-observations',
+        depth: 0,
+        where: { import: { equals: imported.id }, source: { equals: 'self-report' } },
+      })
+      expect(selfReports).toHaveLength(2)
+      const unresolvedReport = selfReports.find(({ asset }) => !asset)
+      expect(unresolvedReport).toMatchObject({
+        site: site.id,
+        raw: { microOtterInventory: selfReportV2Doc },
+      })
+      expect(imported.unresolved).toEqual([
+        expect.objectContaining({ source: 'self-report', observationID: unresolvedReport!.id }),
+      ])
 
       const assets = await payload.find({
         collection: 'assets',

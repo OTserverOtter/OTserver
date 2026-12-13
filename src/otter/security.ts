@@ -1,4 +1,11 @@
-import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto'
+import {
+  createCipheriv,
+  createDecipheriv,
+  createHash,
+  createPrivateKey,
+  randomBytes,
+  X509Certificate,
+} from 'node:crypto'
 import { isIP } from 'node:net'
 import { APIError, type AuthStrategy, type PayloadRequest, type TypedUser } from 'payload'
 import { getAuthorization, relationshipID } from '../access/authorization'
@@ -159,11 +166,103 @@ const isIPv4Address = (value: string) =>
   value.split('.').every((part) => /^\d{1,3}$/.test(part) && Number(part) <= 255)
 const microOtterAuthModes = new Set(['none', 'password', 'mtls_pq'])
 const sha256Fingerprint = /^(?:[0-9a-fA-F]{64}|(?:[0-9a-fA-F]{2}:){31}[0-9a-fA-F]{2})$/
-const isPemCertificate = (value: string) =>
-  value.includes('-----BEGIN CERTIFICATE-----') && value.includes('-----END CERTIFICATE-----')
-const isPemPrivateKey = (value: string) =>
-  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/.test(value) &&
-  /-----END [A-Z0-9 ]*PRIVATE KEY-----/.test(value)
+const certificateBlock =
+  /-----BEGIN CERTIFICATE-----\r?\n([A-Za-z0-9+/=\r\n]+)\r?\n-----END CERTIFICATE-----(?=\r?\n|$)/y
+const privateKeyBlock =
+  /^-----BEGIN PRIVATE KEY-----\r?\n([A-Za-z0-9+/=\r\n]+)\r?\n-----END PRIVATE KEY-----$/
+// id-ml-dsa-65 (2.16.840.1.101.3.4.3.18), required by the scanner for both OIDs.
+const mlDsa65Oid = Buffer.from('608648016503040312', 'hex')
+
+const derElement = (der: Buffer, offset: number, tag: number) => {
+  let content = offset + 2
+  if (content > der.length || der[offset] !== tag) throw new Error('Invalid DER element')
+  let length = der[offset + 1]
+  if (length >= 0x80) {
+    const bytes = length & 0x7f
+    if (!bytes || bytes > 3 || content + bytes > der.length || der[content] === 0)
+      throw new Error('Invalid DER length')
+    length = der.readUIntBE(content, bytes)
+    if (length < 0x80) throw new Error('Invalid DER length')
+    content += bytes
+  }
+  const end = content + length
+  if (end > der.length) throw new Error('Truncated DER element')
+  return { content, end }
+}
+
+const hasMlDsa65Algorithm = (der: Buffer, offset: number) => {
+  const algorithm = derElement(der, offset, 0x30)
+  const oid = derElement(der, algorithm.content, 0x06)
+  return oid.end <= algorithm.end && der.subarray(oid.content, oid.end).equals(mlDsa65Oid)
+}
+
+const decodePemBody = (body: string) => {
+  const base64 = body.replace(/[\r\n]/g, '')
+  const der = Buffer.from(base64, 'base64')
+  if (der.toString('base64') !== base64) throw new Error('Invalid PEM encoding')
+  return der
+}
+
+const pemCertificates = (value: string) => {
+  const certificates: X509Certificate[] = []
+  const now = Date.now()
+  let rest = value.trim()
+  while (rest) {
+    certificateBlock.lastIndex = 0
+    const block = certificateBlock.exec(rest)
+    if (!block) throw new Error('Expected only PEM certificates')
+    const der = decodePemBody(block[1])
+    const certificate = new X509Certificate(der)
+    if (!certificate.raw.equals(der)) throw new Error('Invalid certificate encoding')
+    const sequence = derElement(der, 0, 0x30)
+    const tbs = derElement(der, sequence.content, 0x30)
+    const spki = certificate.publicKey.export({ format: 'der', type: 'spki' })
+    if (
+      !hasMlDsa65Algorithm(der, tbs.end) ||
+      !hasMlDsa65Algorithm(spki, derElement(spki, 0, 0x30).content) ||
+      !(certificate.validFromDate.getTime() <= now && now <= certificate.validToDate.getTime())
+    )
+      throw new Error('Expected a currently valid ML-DSA-65 certificate')
+    certificates.push(certificate)
+    rest = rest.slice(block[0].length).trimStart()
+  }
+  return certificates
+}
+
+const validateCaPem = (value: unknown, label: string) => {
+  if (typeof value !== 'string' || Buffer.byteLength(value, 'utf8') > 65_536)
+    throw new APIError(`${label} must be text of at most 65,536 bytes.`, 400)
+  try {
+    pemCertificates(value)
+  } catch {
+    throw new APIError(
+      `${label} must contain only valid PEM certificate blocks using ML-DSA-65 and within their validity dates.`,
+      400,
+    )
+  }
+}
+
+const validateMicroOtterKeyPair = (certPem: string, keyPem: string) => {
+  try {
+    const [leaf] = pemCertificates(certPem)
+    const block = privateKeyBlock.exec(keyPem.trim())
+    if (!leaf || !block) throw new Error('Invalid client certificate or key PEM')
+    const der = decodePemBody(block[1])
+    if (derElement(der, 0, 0x30).end !== der.length) throw new Error('Trailing private key data')
+    const key = createPrivateKey({ key: der, type: 'pkcs8', format: 'der' })
+    if (leaf.checkPrivateKey(key)) return
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ERR_OSSL_EVP_UNSUPPORTED')
+      throw new APIError(
+        'This server’s Node.js/OpenSSL runtime cannot load the Micro-Otter ML-DSA-65 certificate or private key.',
+        400,
+      )
+  }
+  throw new APIError(
+    'Micro-Otter requires an ML-DSA-65 client certificate and matching unencrypted PKCS#8 private key. All certificates in the chain must use ML-DSA-65 and be within their validity dates.',
+    400,
+  )
+}
 const validateIPv4TargetList = (targets: unknown, label: string, allowEmpty = false) => {
   if (!Array.isArray(targets) || (!allowEmpty && !targets.length) || targets.length > 1024)
     throw new APIError(
@@ -256,6 +355,29 @@ export const validateSelfReportConfig = (input: unknown) => {
   if (record.excludeFields !== undefined) validateExcludeFields(record.excludeFields, 'Self-report')
 }
 
+export const hasCustomSelfReportConfig = (input: unknown) => {
+  const config = input as { sections?: Record<string, boolean>; excludeFields?: string[] } | null
+  return (
+    Object.values(config?.sections ?? {}).some((enabled) => enabled === false) ||
+    Boolean(config?.excludeFields?.length)
+  )
+}
+
+export const requireCustomSelfReportCapability = (
+  config: Record<string, unknown>,
+  capabilities: unknown,
+) => {
+  if (
+    config.selfReport === true &&
+    hasCustomSelfReportConfig(config.selfReportConfig) &&
+    (!Array.isArray(capabilities) || !capabilities.includes('self-report-config-v1'))
+  )
+    throw new APIError(
+      'Custom self-report sections or exclusions require an Otter scanner that supports self-report-config-v1.',
+      400,
+    )
+}
+
 export const validateInternalMicroOtterConfig = (input: unknown) => {
   if (!input || typeof input !== 'object' || Array.isArray(input))
     throw new APIError('Internal Micro-Otter configuration must be an object.', 400)
@@ -323,21 +445,8 @@ export const validateInternalMicroOtterConfig = (input: unknown) => {
       'Internal Micro-Otter username must be non-empty text of at most 128 characters.',
       400,
     )
-  if (record.clientCaPem !== undefined && record.clientCaPem !== null) {
-    if (
-      typeof record.clientCaPem !== 'string' ||
-      Buffer.byteLength(record.clientCaPem, 'utf8') > 65_536
-    )
-      throw new APIError(
-        'Internal Micro-Otter client CA PEM must be text of at most 65,536 bytes.',
-        400,
-      )
-    if (record.clientCaPem.trim() && !isPemCertificate(record.clientCaPem))
-      throw new APIError(
-        'Internal Micro-Otter client CA PEM must contain a valid PEM certificate block.',
-        400,
-      )
-  }
+  if (record.clientCaPem !== undefined && record.clientCaPem !== null)
+    validateCaPem(record.clientCaPem, 'Internal Micro-Otter client CA PEM')
   if (record.enabled === true && record.authMode === 'mtls_pq') {
     if (typeof record.clientCaPem !== 'string' || !record.clientCaPem.trim())
       throw new APIError(
@@ -420,15 +529,8 @@ export const validateOtterConfiguration = (input: unknown) => {
       (config.microOtterTimeoutSeconds as number) > 120)
   )
     throw new APIError('Micro-Otter timeout must be an integer from 1 to 120 seconds.', 400)
-  if (config.microOtterCaPem !== undefined) {
-    if (
-      typeof config.microOtterCaPem !== 'string' ||
-      Buffer.byteLength(config.microOtterCaPem, 'utf8') > 65_536
-    )
-      throw new APIError('Micro-Otter CA PEM must be text of at most 65,536 bytes.', 400)
-    if (config.microOtterCaPem.trim() && !isPemCertificate(config.microOtterCaPem))
-      throw new APIError('Micro-Otter CA PEM must contain a valid PEM certificate block.', 400)
-  }
+  if (config.microOtterCaPem !== undefined)
+    validateCaPem(config.microOtterCaPem, 'Micro-Otter CA PEM')
   if (config.microOtterPinnedFingerprints !== undefined) {
     if (
       !config.microOtterPinnedFingerprints ||
@@ -645,15 +747,11 @@ const isMicroOtterCredential = (value: unknown) => {
   const hasCert = typeof entry.clientCertPem === 'string' && entry.clientCertPem.trim().length > 0
   const hasKey = typeof entry.clientKeyPem === 'string' && entry.clientKeyPem.trim().length > 0
   if (hasCert !== hasKey) return false
-  if (
-    hasCert &&
-    (!isPemCertificate(entry.clientCertPem as string) ||
-      !isPemPrivateKey(entry.clientKeyPem as string))
-  )
-    return false
   if (entry.authMode === 'password' && !hasPassword) return false
   if (entry.authMode === 'mtls_pq' && (!hasCert || !hasKey)) return false
   if (!hasPassword && !hasCert && entry.authMode !== 'none') return false
+  if (hasCert)
+    validateMicroOtterKeyPair(entry.clientCertPem as string, entry.clientKeyPem as string)
   return true
 }
 

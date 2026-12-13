@@ -11,6 +11,7 @@ import path from 'node:path'
 import { getAuthorization, relationshipID } from '../access/authorization'
 import {
   encryptOtterCredentials,
+  requireCustomSelfReportCapability,
   requireOtterConfigAccess,
   validateInternalMicroOtterConfig,
   validateOtterConfiguration,
@@ -135,6 +136,7 @@ const validateScannerSettings: CollectionBeforeChangeHook = async ({
 const scheduleProfile = async (
   data: Record<string, unknown>,
   req: Parameters<CollectionBeforeChangeHook>[0]['req'],
+  checkSelfReport = false,
 ) => {
   const profileID = relationshipID(data.profile)
   if (!profileID) throw new APIError('Select an Otter configuration.', 400)
@@ -159,6 +161,8 @@ const scheduleProfile = async (
   })
   if (String(relationshipID(scanner.site)) !== String(siteID))
     throw new APIError('Scanner and configuration must belong to the same site.', 400)
+  if (checkSelfReport && profile.configuration)
+    requireCustomSelfReportCapability(profile.configuration, scanner.capabilities)
   return { site: siteID, scanner: scannerID }
 }
 
@@ -260,6 +264,7 @@ const validateProfile: CollectionBeforeChangeHook = async ({
     }
   }
   data.configuration = validateOtterConfiguration(normalizedConfiguration)
+  requireCustomSelfReportCapability(data.configuration, scanner.capabilities)
   // After the initial default, credentials change only through the write-only endpoint.
   const previous =
     operation === 'update' && originalDoc?.id
@@ -287,7 +292,7 @@ const validateSchedule: CollectionBeforeChangeHook = async ({
 }) => {
   if (req.context.otterSchedulerUpdate) return data
   const merged = { ...originalDoc, ...data } as Record<string, unknown>
-  const scope = await scheduleProfile(merged, req)
+  const scope = await scheduleProfile(merged, req, Boolean(merged.enabled))
   Object.assign(data, scope)
   Object.assign(merged, scope)
   if (operation === 'create' || merged.enabled) await assertSiteAllowsImports(scope.site, req)
@@ -580,7 +585,7 @@ export const OtterScanners: CollectionConfig = {
         {
           name: 'username',
           type: 'text',
-          defaultValue: 'micro-otter',
+          defaultValue: 'otter',
           maxLength: 128,
           label: 'Username (for password mode)',
         },
@@ -658,6 +663,27 @@ export const OtterScanners: CollectionConfig = {
       name: 'internalMicroOtterError',
       type: 'text',
       label: 'Internal Micro-Otter status message',
+      access: serverReadOnly,
+      admin: { readOnly: true },
+    },
+    {
+      name: 'internalMicroOtterPolicyRevision',
+      type: 'text',
+      label: 'Applied internal Micro-Otter policy revision',
+      access: serverReadOnly,
+      admin: { readOnly: true },
+    },
+    {
+      name: 'internalMicroOtterPolicyExpiresAt',
+      type: 'date',
+      label: 'Internal Micro-Otter policy lease expires at',
+      access: serverReadOnly,
+      admin: { readOnly: true, date: { pickerAppearance: 'dayAndTime' } },
+    },
+    {
+      name: 'internalMicroOtterPolicyStale',
+      type: 'checkbox',
+      label: 'Scanner reported stale internal Micro-Otter policy',
       access: serverReadOnly,
       admin: { readOnly: true },
     },

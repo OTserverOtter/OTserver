@@ -8,6 +8,7 @@ import CatalogReference from '@/components/AssetView/CatalogReference'
 import HostInventory, {
   HostHardwareSummary,
   HostSecuritySummary,
+  hostSectionFreshness,
 } from '@/components/AssetView/HostInventory'
 import { assetListURL } from '@/components/assetListURL'
 import { activeCatalog } from '@/metadata/runtime'
@@ -1087,6 +1088,7 @@ const AssetView = async (props: DocumentViewServerProps) => {
       />
       {hostInventory?.inventory.hardware ? (
         <HostHardwareSummary
+          freshness={hostSectionFreshness(hostInventory, 'hardware')}
           hardware={hostInventory.inventory.hardware}
           observedAt={hostInventory.observedAt}
           source={hostInventory.source}
@@ -1363,6 +1365,8 @@ const AssetView = async (props: DocumentViewServerProps) => {
       </section>
       {hostInventory?.inventory.security ? (
         <HostSecuritySummary
+          freshness={hostSectionFreshness(hostInventory, 'security')}
+          hardwareFreshness={hostSectionFreshness(hostInventory, 'hardware')}
           hardwareTpm={hostInventory.inventory.hardware?.tpm}
           observedAt={hostInventory.observedAt}
           security={hostInventory.inventory.security}

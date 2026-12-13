@@ -259,6 +259,15 @@ The scanner-source fallback is low quality. User-entered import overrides are hu
   `microOtterCredentials` from run snapshots when `false`. Keep SMBIOS/DMI serials descriptive only
   (never auto-mint `asset-identifiers` keys from them) and keep `networkAdapterVendor` separate
   from hardware `vendor`.
+  The scanner's embedded inventory listener is separate from scan queries. Scanners with
+  `internal-micro-otter-lease-v1` receive one-hour policy leases on polls and run heartbeats
+  and report applied revision, expiry, and freshness. A failed refresh or expired lease marks
+  the last successfully applied policy stale. An explicit disable stops the listener.
+  Otter scan size limits come from `otserver-otter/contracts/scan-size-limits.json`: a 500 MiB scan
+  and 8 MiB compact JSON per host inventory. Check the BSON size and nesting of individual
+  inventory evidence before storage. Store unresolved host inventory as site-scoped
+  `asset-observations` without an asset, and keep their references on the import so retention
+  and BSON limits do not remove evidence.
   Add a versioned migration when introducing a discovery protocol or probe. Backfill only unset
   options to disabled on existing configurations so an upgrade does not expand discovery scope.
   Preserve explicit choices and existing run snapshots. The `20261121_150000_otter_protocol_defaults`

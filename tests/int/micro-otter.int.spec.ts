@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { describe, expect, it } from 'vitest'
+import inventoryConformance from '../../otserver-otter/micro-otter/contracts/inventory-v1.conformance.json'
 import { OtterProfiles } from '../../src/collections/Otter'
 import {
   validateInternalMicroOtterConfig,
@@ -23,6 +24,28 @@ const minimalDoc = (): MicroOtterInventoryV1 => ({
 })
 
 describe('Micro-Otter inventory-v1 validator and mapper', () => {
+  it.each(inventoryConformance.cases)('matches shared contract: $name', ({ patch, valid }) => {
+    expect(validateMicroOtterInventoryV1({ ...inventoryConformance.base, ...patch }).valid).toBe(
+      valid,
+    )
+  })
+
+  it('keeps actionable errors for invalid nested inventory fields', () => {
+    const inventory = minimalDoc()
+    expect(
+      validateMicroOtterInventoryV1({ ...inventory, agent: { ...inventory.agent, id: 'bad' } }),
+    ).toEqual({ valid: false, error: 'agent.id must be a UUID.' })
+    expect(
+      validateMicroOtterInventoryV1({
+        ...inventory,
+        network: { interfaces: [{ addresses: [{ ip: '192.0.2.1', prefix: 129 }] }] },
+      }),
+    ).toEqual({
+      valid: false,
+      error: 'network.interfaces[0].addresses[0].prefix must be an integer from 0 to 128.',
+    })
+  })
+
   it('validates minimal and complete documents and rejects invalid shapes across every section', () => {
     const valid = minimalDoc()
     expect(validateMicroOtterInventoryV1(valid)).toEqual({ valid: true, document: valid })

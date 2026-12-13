@@ -3,7 +3,13 @@ import type { Asset, AssetImport } from '../payload-types'
 
 import { userSuppliedAssetFields } from '../domain/assetFields'
 import { parseNmap } from '../importers/nmap'
+import { findRawMicroOtterInventory } from '../importers/microOtter'
 import { parseOTserverOtter } from '../importers/otserverOtter'
+import {
+  assertOtterObservationFits,
+  MAX_OTTER_IMPORT_FILE_SIZE,
+  unresolvedOtterObservation,
+} from '../importers/otterScanSize'
 import { parseProneta } from '../importers/proneta'
 import { mergeAssetData, type FieldProvenance } from '../importers/assetQuality'
 import type { ImportResult } from '../importers/types'
@@ -41,6 +47,38 @@ export const getAssetOverrides = (value: unknown) => {
   )
 }
 
+const storeUnresolvedOtterInventory = async (
+  value: unknown,
+  site: string,
+  importID: string,
+  req: PayloadRequest,
+) => {
+  if (!value || typeof value !== 'object') return value
+  const evidence = unresolvedOtterObservation(value as Record<string, unknown>)
+  const { raw, source, fields, warnings, observedAt } = evidence
+  if (!findRawMicroOtterInventory(raw) || (source !== 'micro-otter' && source !== 'self-report'))
+    return value
+  assertOtterObservationFits(evidence, 'Unresolved host inventory')
+  const stored = await req.payload.create({
+    collection: 'asset-observations',
+    depth: 0,
+    data: {
+      fields: fields as Record<string, unknown>,
+      import: importID,
+      observedAt: String(observedAt),
+      quality: 'high',
+      raw: raw as Record<string, unknown>,
+      site,
+      source,
+      unresolvedContext: evidence.unresolvedContext,
+      warnings: warnings as string[],
+    },
+    overrideAccess: true,
+    req,
+  })
+  return { observedAt, source, observationID: stored.id }
+}
+
 /** Runs within the caller's transaction; transaction commit and rollback belong to the caller. */
 const processImportInContext = async ({
   doc,
@@ -66,6 +104,8 @@ const processImportInContext = async ({
   let linksProcessed = 0
 
   try {
+    if (doc.source === 'otserver-otter' && data.length > MAX_OTTER_IMPORT_FILE_SIZE)
+      throw new Error('Otter JSON exceeds the 500 MiB import limit.')
     const contents = data.toString('utf8')
     const topology = parsers[doc.source as ImportSource](contents)
     skippedAssets = topology.skippedAssets ?? topology.unresolved?.length ?? 0
@@ -163,7 +203,17 @@ const processImportInContext = async ({
       if (resolution.unresolved) {
         skippedAssets++
         topology.unresolved ||= []
-        topology.unresolved.push({ reason: 'Identity requires reconciliation', observations })
+        if (doc.source === 'otserver-otter' && observations) {
+          const retained = []
+          for (const observation of observations)
+            retained.push(await storeUnresolvedOtterInventory(observation, site, doc.id, req))
+          topology.unresolved.push({
+            reason: 'Identity requires reconciliation',
+            observations: retained,
+          })
+        } else {
+          topology.unresolved.push({ reason: 'Identity requires reconciliation', observations })
+        }
         assetsProcessed++
         continue
       }
@@ -398,6 +448,15 @@ const processImportInContext = async ({
     }
 
     phase = 'complete-import'
+    if (doc.source === 'otserver-otter' && topology.unresolved) {
+      for (const [index, observation] of topology.unresolved.entries())
+        topology.unresolved[index] = await storeUnresolvedOtterInventory(
+          observation,
+          site,
+          doc.id,
+          req,
+        )
+    }
     const durationSeconds = (Date.now() - startedAt) / 1000
     const warnings = [
       ...topology.warnings,
