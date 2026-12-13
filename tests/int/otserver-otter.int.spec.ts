@@ -2645,4 +2645,160 @@ describe('OTserver Otter importer', () => {
       await payload.delete({ collection: 'users', id: admin.id })
     }
   })
+
+  it('binds services to the owning interface when another interface shares the same MAC without the IP', async () => {
+    const payload = await getPayload({ config })
+    const suffix = randomUUID().slice(0, 8)
+    const admin = await payload.create({
+      collection: 'users',
+      data: {
+        email: `same-mac-${suffix}@otserver.test`,
+        name: 'Same MAC test admin',
+        password: randomUUID(),
+        role: (await ensureAdminRole(payload)).id,
+      },
+    })
+    const site = await payload.create({
+      collection: 'sites',
+      data: { name: `Same MAC Site ${suffix}`, type: await siteTypeID(payload) },
+      overrideAccess: false,
+      user: admin,
+    })
+    const mac = randomMAC()
+    const targetIP = '10.1.0.141'
+    const port = 34839
+    const agentID = randomUUID()
+    let importID: string | undefined
+
+    try {
+      const scan = {
+        format: 'otserver-scan',
+        schemaVersion: 2,
+        scanner: { name: 'OTserver Otter', version: '0.21.0' },
+        scan: {
+          id: randomUUID(),
+          startedAt: '2026-12-13T21:00:00Z',
+          finishedAt: '2026-12-13T21:00:01Z',
+          targets: [targetIP],
+          interface: { id: 'eth0', name: 'eth0', macAddress: mac },
+        },
+        devices: [
+          {
+            macAddress: mac,
+            macAddresses: [mac],
+            ipAddresses: [targetIP],
+            interfaces: [],
+            ports: [{ key: `tcp:${port}`, source: 'micro-otter' }],
+            observations: [
+              {
+                source: 'micro-otter',
+                observedAt: '2026-12-13T21:00:01Z',
+                ipAddress: targetIP,
+                macAddress: mac,
+                fields: { protocols: ['micro-otter'] },
+                raw: {
+                  listeners: [{ address: targetIP, transport: 'tcp', port, route: [] }],
+                  microOtterInventory: {
+                    schema: 'micro-otter.inventory',
+                    schema_version: 1,
+                    agent: { id: agentID, version: '0.2.0' },
+                    identity: { hostname: `azure-runner-${suffix}` },
+                    network: {
+                      interfaces: [
+                        {
+                          name: 'eth0',
+                          type: 'ethernet',
+                          mac,
+                          addresses: [{ ip: targetIP, prefix: 24 }],
+                        },
+                        {
+                          name: 'enP12345s1',
+                          type: 'ethernet',
+                          mac,
+                          addresses: [],
+                        },
+                      ],
+                    },
+                  },
+                },
+                warnings: [],
+              },
+            ],
+          },
+        ],
+        links: [],
+        unresolved: [],
+        warnings: [],
+        errors: [],
+      }
+
+      const payloadData = Buffer.from(JSON.stringify(scan))
+      const imported = await payload.create({
+        collection: 'asset-imports',
+        data: {
+          site: site.id,
+          source: 'otserver-otter',
+          sourceVersion: '0.21.0',
+          status: 'pending',
+        },
+        file: {
+          data: payloadData,
+          mimetype: 'application/json',
+          name: `same-mac-${suffix}.json`,
+          size: payloadData.length,
+        },
+        overrideAccess: false,
+        user: admin,
+      })
+      importID = imported.id
+      expect(imported).toMatchObject({ status: 'completed', createdAssets: 1, updatedAssets: 0 })
+
+      const assets = await payload.find({
+        collection: 'assets',
+        depth: 0,
+        where: { site: { equals: site.id } },
+      })
+      expect(assets.docs).toHaveLength(1)
+      const [asset] = assets.docs
+
+      const endpoints = await payload.find({
+        collection: 'network-endpoints',
+        depth: 0,
+        where: { asset: { equals: asset.id } },
+      })
+      expect(endpoints.docs).toHaveLength(1)
+      expect(endpoints.docs[0]).toMatchObject({
+        macAddress: mac,
+        name: 'eth0',
+        addresses: [expect.objectContaining({ address: targetIP })],
+      })
+
+      const bindings = await payload.find({
+        collection: 'service-bindings',
+        depth: 0,
+        where: { asset: { equals: asset.id }, protocol: { equals: 'micro-otter' } },
+      })
+      expect(bindings.docs).toMatchObject([
+        { site: site.id, address: targetIP, transport: 'tcp', port, source: 'micro-otter' },
+      ])
+    } finally {
+      if (importID) {
+        await payload.delete({
+          collection: 'asset-observations',
+          overrideAccess: true,
+          where: { import: { equals: importID } },
+        })
+        await payload.delete({ collection: 'asset-imports', id: importID })
+      }
+      const assets = await payload.find({
+        collection: 'assets',
+        depth: 0,
+        pagination: false,
+        where: { site: { equals: site.id } },
+      })
+      for (const asset of assets.docs) await payload.delete({ collection: 'assets', id: asset.id })
+      await payload.delete({ collection: 'sites', id: site.id })
+      await payload.delete({ collection: 'users', id: admin.id })
+    }
+  })
 })
