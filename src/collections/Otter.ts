@@ -1,12 +1,14 @@
 import {
   APIError,
   type Access,
+  type CollectionAfterChangeHook,
   type CollectionBeforeChangeHook,
   type CollectionBeforeOperationHook,
   type CollectionBeforeDeleteHook,
   type CollectionConfig,
   type CollectionBeforeValidateHook,
 } from 'payload'
+import crypto from 'node:crypto'
 import path from 'node:path'
 import { getAuthorization, relationshipID } from '../access/authorization'
 import {
@@ -320,6 +322,49 @@ const validateSchedule: CollectionBeforeChangeHook = async ({
   })
   data.lastRunAt = operation === 'create' ? null : originalDoc?.lastRunAt
   return data
+}
+
+const ensureScannerMicroOtterClientCert: CollectionAfterChangeHook = async ({ doc, req }) => {
+  if (req.context.otterCredentialWrite) return doc
+  const config =
+    doc?.configuration && typeof doc.configuration === 'object' && !Array.isArray(doc.configuration)
+      ? (doc.configuration as Record<string, unknown>)
+      : null
+  if (config?.microOtter !== true || config.microOtterAuthMode !== 'mtls_pq') return doc
+  const scannerID = relationshipID(doc.scanner)
+  if (!scannerID) return doc
+  const scanner = await req.payload
+    .findByID({
+      collection: 'otter-scanners',
+      depth: 0,
+      id: String(scannerID),
+      overrideAccess: true,
+      req,
+    })
+    .catch(() => null)
+  if (!scanner) return doc
+  const capabilities = Array.isArray(scanner.capabilities) ? scanner.capabilities : []
+  if (!capabilities.includes('micro-otter-client-cert-v1')) return doc
+  const alreadyReady = scanner.microOtterClientCertStatus === 'ready'
+  const pending = Boolean(
+    scanner.microOtterClientCertRequestId &&
+    scanner.microOtterClientCertRequestId !== scanner.microOtterClientCertFulfilledRequestId,
+  )
+  if (alreadyReady || pending) return doc
+  await req.payload.update({
+    collection: 'otter-scanners',
+    context: { otterScannerUpdate: true },
+    id: scanner.id,
+    overrideAccess: true,
+    req,
+    data: {
+      microOtterClientCertRequestId: crypto.randomUUID(),
+      microOtterClientCertRequestAction: 'ensure',
+      microOtterClientCertStatus: 'pending',
+      microOtterClientCertError: null,
+    },
+  })
+  return doc
 }
 
 const preventDeletingScheduledOtterProfile: CollectionBeforeDeleteHook = async ({ id, req }) => {
@@ -686,6 +731,93 @@ export const OtterScanners: CollectionConfig = {
       label: 'Scanner reported stale internal Micro-Otter policy',
       access: serverReadOnly,
       admin: { readOnly: true },
+    },
+    {
+      name: 'microOtterClientCertField',
+      type: 'ui',
+      admin: { components: { Field: '@/components/OtterMicroOtterClientCertField' } },
+    },
+    {
+      name: 'microOtterClientCertStatus',
+      type: 'select',
+      label: 'Micro-Otter mTLS client certificate status',
+      defaultValue: 'uninitialized',
+      access: serverReadOnly,
+      admin: { readOnly: true },
+      options: [
+        { label: 'Not initialized', value: 'uninitialized' },
+        { label: 'Pending generation', value: 'pending' },
+        { label: 'Ready', value: 'ready' },
+        { label: 'Error', value: 'error' },
+      ],
+    },
+    {
+      name: 'microOtterClientCaPem',
+      type: 'textarea',
+      maxLength: 65_536,
+      label: 'Micro-Otter client CA certificate (PEM)',
+      access: serverReadOnly,
+      admin: { readOnly: true, hidden: true },
+    },
+    {
+      name: 'microOtterClientCertPem',
+      type: 'textarea',
+      maxLength: 65_536,
+      label: 'Micro-Otter client certificate (PEM)',
+      access: serverReadOnly,
+      admin: { readOnly: true, hidden: true },
+    },
+    {
+      name: 'microOtterClientCaFingerprint',
+      type: 'text',
+      label: 'Micro-Otter client CA SHA-256',
+      access: serverReadOnly,
+      admin: { readOnly: true },
+    },
+    {
+      name: 'microOtterClientCertFingerprint',
+      type: 'text',
+      label: 'Micro-Otter client certificate SHA-256',
+      access: serverReadOnly,
+      admin: { readOnly: true },
+    },
+    {
+      name: 'microOtterClientCertExpiresAt',
+      type: 'date',
+      label: 'Micro-Otter client certificate expires at',
+      access: serverReadOnly,
+      admin: { readOnly: true, date: { pickerAppearance: 'dayAndTime' } },
+    },
+    {
+      name: 'microOtterClientCertError',
+      type: 'text',
+      label: 'Micro-Otter client certificate error',
+      access: serverReadOnly,
+      admin: { readOnly: true },
+    },
+    {
+      name: 'microOtterClientCertRequestId',
+      type: 'text',
+      maxLength: 128,
+      access: internal,
+      admin: { hidden: true },
+    },
+    {
+      name: 'microOtterClientCertRequestAction',
+      type: 'select',
+      access: internal,
+      admin: { hidden: true },
+      options: [
+        { label: 'Ensure', value: 'ensure' },
+        { label: 'Regenerate', value: 'regenerate' },
+      ],
+    },
+    {
+      name: 'microOtterClientCertFulfilledRequestId',
+      type: 'text',
+      maxLength: 128,
+      access: internal,
+      admin: { hidden: true },
     },
   ],
   indexes: [{ fields: ['site', 'enabled'] }],
@@ -1301,7 +1433,7 @@ export const OtterProfiles: CollectionConfig = {
                       ],
                       admin: {
                         description:
-                          'Authentication mode required by target Micro-Otter agents. Store passwords or mTLS client credentials in the write-only Credentials section below.',
+                          'Authentication mode required by target Micro-Otter agents. Store passwords or custom mTLS credentials below, or let a capable scanner generate its own ML-DSA-65 client certificate.',
                       },
                     },
                     {
@@ -1334,7 +1466,7 @@ export const OtterProfiles: CollectionConfig = {
                       label: 'Micro-Otter CA certificate (PEM)',
                       admin: {
                         description:
-                          'PEM-encoded ML-DSA-65 CA bundle used to verify Micro-Otter agent certificates.',
+                          'Optional PEM-encoded ML-DSA-65 CA bundle used to tighten Micro-Otter agent certificate verification. Leave empty to accept any valid ML-DSA-65 server certificate over PQ-TLS 1.3.',
                       },
                     },
                     {
@@ -1344,7 +1476,7 @@ export const OtterProfiles: CollectionConfig = {
                       label: 'Micro-Otter pinned SHA-256 fingerprints',
                       admin: {
                         description:
-                          'Map IPv4 addresses (or "*" as a fallback) to 64-character hex SHA-256 leaf certificate fingerprints (colons optional).',
+                          'Optional map of IPv4 addresses (or "*" as a fallback) to 64-character hex SHA-256 leaf certificate fingerprints (colons optional).',
                       },
                     },
                   ],
@@ -1414,6 +1546,7 @@ export const OtterProfiles: CollectionConfig = {
   ],
   hooks: {
     beforeChange: [validateProfile, sanitizeCustomFieldValues],
+    afterChange: [ensureScannerMicroOtterClientCert],
     beforeDelete: [preventDeletingScheduledOtterProfile],
   },
   indexes: [{ fields: ['scanner', 'site'] }],

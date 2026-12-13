@@ -253,10 +253,13 @@ The scanner-source fallback is low quality. User-entered import overrides are hu
   `self-report-v1` imports without `raw.microOtterInventory` remain valid.
   `microOtter` enables read-only Micro-Otter host inventory queries over PQ-TLS 1.3 as high-quality
   `micro-otter` observations and protocol type; it defaults to `false`, requires the
-  `micro-otter-v1` scanner capability and fail-closed TLS trust (`microOtterCaPem` or
-  `microOtterPinnedFingerprints`) when `true`, requires stored encrypted `microOtterCredentials`
-  for `password` and `mtls_pq` auth modes, and strips `microOtter*` fields and
-  `microOtterCredentials` from run snapshots when `false`. Keep SMBIOS/DMI serials descriptive only
+  `micro-otter-v1` scanner capability when `true`, accepts optional `microOtterCaPem` or
+  `microOtterPinnedFingerprints` to tighten PQ-TLS server trust (otherwise accepting valid
+  ML-DSA-65 server certificates), requires stored encrypted `microOtterCredentials` for `password`
+  mode and for `mtls_pq` mode unless the scanner advertises `micro-otter-client-cert-v1` (in which
+  case the scanner generates and uses its own local ML-DSA-65 Client CA and client certificate,
+  never transmitting private keys), and strips `microOtter*` fields and `microOtterCredentials`
+  from run snapshots when `false`. Keep SMBIOS/DMI serials descriptive only
   (never auto-mint `asset-identifiers` keys from them) and keep `networkAdapterVendor` separate
   from hardware `vendor`.
   The scanner's embedded inventory listener is separate from scan queries. Scanners with

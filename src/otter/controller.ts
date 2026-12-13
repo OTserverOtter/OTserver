@@ -1,6 +1,6 @@
 import { APIError, type Endpoint, type Payload, type PayloadRequest } from 'payload'
 import { isIP } from 'node:net'
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { open } from 'node:fs/promises'
 import path from 'node:path'
 import { Readable } from 'node:stream'
@@ -25,6 +25,7 @@ import {
   requireOtterScanner,
   scannerIDFromRequest,
   tokenDigest,
+  validateCaPem,
   validateOtterCredentials,
   validateOtterConfiguration,
 } from './security'
@@ -64,6 +65,7 @@ const passiveStatuses = [
 ] as const
 
 const internalMicroOtterStatuses = ['disabled', 'running', 'error'] as const
+const microOtterClientCertReportStatuses = ['uninitialized', 'ready', 'error'] as const
 const INTERNAL_MICRO_OTTER_LEASE_MS = 60 * 60_000
 
 const scannerReport = (input: Record<string, unknown>) => {
@@ -186,6 +188,94 @@ const scannerReport = (input: Record<string, unknown>) => {
     ...(typeof input.computerName === 'string' ? { computerName: input.computerName.trim() } : {}),
     ...(networkAdapters ? { networkAdapters } : {}),
     ...parseInternalMicroOtterReport(input.internalMicroOtter),
+    ...parseMicroOtterClientCertReport(input.microOtterClientCert),
+  }
+}
+
+type MicroOtterClientCertReportUpdate = {
+  microOtterClientCertStatus?: 'uninitialized' | 'ready' | 'error'
+  microOtterClientCaPem?: string
+  microOtterClientCertPem?: string
+  microOtterClientCaFingerprint?: string
+  microOtterClientCertFingerprint?: string
+  microOtterClientCertExpiresAt?: string | null
+  microOtterClientCertError?: string | null
+  microOtterClientCertFulfilledRequestId?: string
+}
+
+const parseMicroOtterClientCertReport = (value: unknown): MicroOtterClientCertReportUpdate => {
+  if (value === undefined) return {}
+  if (!value || typeof value !== 'object' || Array.isArray(value))
+    throw new APIError('Scanner Micro-Otter client certificate status is invalid.', 400)
+  const record = value as Record<string, unknown>
+  if (
+    typeof record.state !== 'string' ||
+    !microOtterClientCertReportStatuses.includes(
+      record.state as (typeof microOtterClientCertReportStatuses)[number],
+    )
+  )
+    throw new APIError('Scanner Micro-Otter client certificate state is invalid.', 400)
+  const requestId =
+    typeof record.requestId === 'string' &&
+    record.requestId.trim().length > 0 &&
+    record.requestId.length <= 128 &&
+    !/[\u0000-\u001f]/.test(record.requestId)
+      ? record.requestId.trim()
+      : record.requestId === undefined
+        ? undefined
+        : null
+  if (requestId === null)
+    throw new APIError('Scanner Micro-Otter client certificate request ID is invalid.', 400)
+  const errorMessage =
+    typeof record.error === 'string' &&
+    record.error.length <= 512 &&
+    !/[\u0000-\u001f]/.test(record.error)
+      ? record.error.trim()
+      : record.error === undefined
+        ? undefined
+        : null
+  if (errorMessage === null)
+    throw new APIError('Scanner Micro-Otter client certificate error message is invalid.', 400)
+  if (record.state === 'ready') {
+    validateCaPem(record.caCertPem, 'Scanner Micro-Otter client CA PEM')
+    validateCaPem(record.clientCertPem, 'Scanner Micro-Otter client certificate PEM')
+    const caFingerprint =
+      typeof record.caFingerprint === 'string' &&
+      /^[0-9a-fA-F]{64}$/.test(record.caFingerprint.trim())
+        ? record.caFingerprint.trim().toLowerCase()
+        : null
+    const clientFingerprint =
+      typeof record.clientFingerprint === 'string' &&
+      /^[0-9a-fA-F]{64}$/.test(record.clientFingerprint.trim())
+        ? record.clientFingerprint.trim().toLowerCase()
+        : null
+    if (!caFingerprint || !clientFingerprint)
+      throw new APIError('Scanner Micro-Otter client certificate fingerprints are invalid.', 400)
+    const expiresAt =
+      typeof record.expiresAt === 'string' &&
+      record.expiresAt.length <= 64 &&
+      Number.isFinite(Date.parse(record.expiresAt))
+        ? new Date(record.expiresAt).toISOString()
+        : record.expiresAt === undefined
+          ? null
+          : false
+    if (expiresAt === false)
+      throw new APIError('Scanner Micro-Otter client certificate expiry is invalid.', 400)
+    return {
+      microOtterClientCertStatus: 'ready' as const,
+      microOtterClientCaPem: String(record.caCertPem),
+      microOtterClientCertPem: String(record.clientCertPem),
+      microOtterClientCaFingerprint: caFingerprint,
+      microOtterClientCertFingerprint: clientFingerprint,
+      microOtterClientCertExpiresAt: expiresAt,
+      microOtterClientCertError: null,
+      ...(requestId ? { microOtterClientCertFulfilledRequestId: requestId } : {}),
+    }
+  }
+  return {
+    microOtterClientCertStatus: record.state as 'uninitialized' | 'error',
+    microOtterClientCertError: errorMessage ?? null,
+    ...(requestId ? { microOtterClientCertFulfilledRequestId: requestId } : {}),
   }
 }
 
@@ -519,15 +609,29 @@ const runInput = async (
           selected.push({ authMode, clientCertPem, clientKeyPem })
         }
       }
-      if (!selected.length)
-        throw new APIError(
-          authMode === 'password'
-            ? 'Micro-Otter password authentication requires a stored Micro-Otter password credential.'
-            : 'Micro-Otter mutual PQ-TLS authentication requires a stored Micro-Otter client certificate and private key.',
-          400,
-        )
-      credentials.microOtterCredentials = selected
-      runEncryptedCredentials = encryptOtterCredentials(credentials)
+      if (!selected.length) {
+        if (
+          authMode === 'mtls_pq' &&
+          Array.isArray(scanner.capabilities) &&
+          scanner.capabilities.includes('micro-otter-client-cert-v1')
+        ) {
+          if ('microOtterCredentials' in credentials) {
+            delete credentials.microOtterCredentials
+            runEncryptedCredentials =
+              Object.keys(credentials).length > 0 ? encryptOtterCredentials(credentials) : null
+          }
+        } else {
+          throw new APIError(
+            authMode === 'password'
+              ? 'Micro-Otter password authentication requires a stored Micro-Otter password credential.'
+              : 'Micro-Otter mutual PQ-TLS authentication requires a stored Micro-Otter client certificate and private key (or a scanner supporting micro-otter-client-cert-v1).',
+            400,
+          )
+        }
+      } else {
+        credentials.microOtterCredentials = selected
+        runEncryptedCredentials = encryptOtterCredentials(credentials)
+      }
     }
     if (Array.isArray(configSnapshot.microOtterTargets) && !configSnapshot.microOtterTargets.length)
       delete configSnapshot.microOtterTargets
@@ -986,6 +1090,23 @@ export const otterOverview: Endpoint['handler'] = async (req) => {
   })
 }
 
+const scannerMicroOtterClientCertSummary = (scanner: OtterScanner) => {
+  const pending = Boolean(
+    scanner.microOtterClientCertRequestId &&
+    scanner.microOtterClientCertRequestId !== scanner.microOtterClientCertFulfilledRequestId,
+  )
+  return {
+    status: pending ? 'pending' : (scanner.microOtterClientCertStatus ?? 'uninitialized'),
+    pending,
+    caCertPem: scanner.microOtterClientCaPem ?? null,
+    clientCertPem: scanner.microOtterClientCertPem ?? null,
+    caFingerprint: scanner.microOtterClientCaFingerprint ?? null,
+    clientFingerprint: scanner.microOtterClientCertFingerprint ?? null,
+    expiresAt: scanner.microOtterClientCertExpiresAt ?? null,
+    error: scanner.microOtterClientCertError ?? null,
+  }
+}
+
 export const getOtterScanner: Endpoint['handler'] = async (req) => {
   const id = String(req.routeParams?.id || '')
   const scanner = await req.payload.findByID({
@@ -1007,6 +1128,7 @@ export const getOtterScanner: Endpoint['handler'] = async (req) => {
       ? scanner.capabilities.filter((entry): entry is string => typeof entry === 'string')
       : [],
     currentUpdate: relationshipID(scanner.currentUpdate),
+    microOtterClientCert: scannerMicroOtterClientCertSummary(scanner),
   })
 }
 
@@ -1422,7 +1544,7 @@ export const createOtterScanner: Endpoint['handler'] = async (req) => {
 }
 
 export const enrollOtter: Endpoint['handler'] = async (req) => {
-  const data = await body(req, 64_000)
+  const data = await body(req, 128_000)
   const report = scannerReport(data)
   const token = typeof data.token === 'string' ? data.token : ''
   if (!/^[A-Za-z0-9_-]{40,}$/.test(token))
@@ -1490,13 +1612,30 @@ export const enrollOtter: Endpoint['handler'] = async (req) => {
 
 export const pollOtter: Endpoint['handler'] = async (req) => {
   const scanner = await scannerDocument(req)
-  const report = await body(req, 64_000)
+  const report = await body(req, 128_000)
   const validated = scannerReport(report)
+  const pendingCertRequest = Boolean(
+    scanner.microOtterClientCertRequestId &&
+    scanner.microOtterClientCertRequestId !== scanner.microOtterClientCertFulfilledRequestId,
+  )
+  const certRequestFulfilled =
+    pendingCertRequest &&
+    validated.microOtterClientCertFulfilledRequestId === scanner.microOtterClientCertRequestId
+  const pollUpdates: typeof validated =
+    pendingCertRequest && !certRequestFulfilled
+      ? (() => {
+          const rest = { ...validated }
+          delete rest.microOtterClientCertStatus
+          delete rest.microOtterClientCertError
+          delete rest.microOtterClientCertFulfilledRequestId
+          return rest
+        })()
+      : validated
 
   const now = new Date()
   const lastSeen = Date.parse(scanner.lastSeenAt || '')
   const heartbeatDue = !Number.isFinite(lastSeen) || now.getTime() - lastSeen >= 60_000
-  const changed = Object.entries(validated).some(([key, value]) => {
+  const changed = Object.entries(pollUpdates).some(([key, value]) => {
     if (key === 'internalMicroOtterPolicyExpiresAt') return false
     const current = scanner[key as keyof OtterScanner]
     const comparable =
@@ -1525,15 +1664,15 @@ export const pollOtter: Endpoint['handler'] = async (req) => {
         req,
         data: {
           lastSeenAt: now.toISOString(),
-          ...validated,
-          ...(validated.computerName !== undefined || validated.networkAdapters !== undefined
+          ...pollUpdates,
+          ...(pollUpdates.computerName !== undefined || pollUpdates.networkAdapters !== undefined
             ? { inventoryReportedAt: now.toISOString() }
             : {}),
         },
       })
     const refreshed = {
       ...scanner,
-      ...validated,
+      ...pollUpdates,
       ...(heartbeatDue || changed ? { lastSeenAt: now.toISOString() } : {}),
     }
     const run = await assignJob(req, refreshed, now)
@@ -1544,10 +1683,11 @@ export const pollOtter: Endpoint['handler'] = async (req) => {
       ...action,
       ...internalMicroOtterPolicyResponse(
         refreshed,
-        validated.internalMicroOtterPolicyRevision,
+        pollUpdates.internalMicroOtterPolicyRevision,
         now,
         action.action === 'idle',
       ),
+      ...microOtterClientCertRequestResponse(refreshed),
     }
   })
   return json(response)
@@ -2034,6 +2174,63 @@ const internalMicroOtterPolicyForScanner = (scanner: OtterScanner) => {
       ? { excludeFields: cfg.excludeFields }
       : {}),
   }
+}
+
+const microOtterClientCertRequestResponse = (scanner: OtterScanner) => {
+  const capabilities = Array.isArray(scanner.capabilities) ? scanner.capabilities : []
+  if (!capabilities.includes('micro-otter-client-cert-v1')) return {}
+  if (
+    !scanner.microOtterClientCertRequestId ||
+    scanner.microOtterClientCertRequestId === scanner.microOtterClientCertFulfilledRequestId
+  )
+    return {}
+  return {
+    microOtterClientCertRequest: {
+      requestId: scanner.microOtterClientCertRequestId,
+      action: scanner.microOtterClientCertRequestAction === 'regenerate' ? 'regenerate' : 'ensure',
+    },
+  }
+}
+
+export const requestMicroOtterClientCert: Endpoint['handler'] = async (req) => {
+  await humanOrigin(req)
+  const id = String(req.routeParams?.id || '')
+  const data = await body(req)
+  const action = data.action === undefined ? 'ensure' : data.action
+  if (action !== 'ensure' && action !== 'regenerate')
+    throw new APIError('action must be "ensure" or "regenerate".', 400)
+  const result = await inTransaction(req, async () => {
+    const scanner = await req.payload.findByID({
+      collection: 'otter-scanners',
+      depth: 0,
+      id,
+      overrideAccess: false,
+      req,
+    })
+    await requireHuman(req, scanner.site, true)
+    const capabilities = Array.isArray(scanner.capabilities) ? scanner.capabilities : []
+    if (!capabilities.includes('micro-otter-client-cert-v1'))
+      throw new APIError(
+        'This scanner does not advertise the micro-otter-client-cert-v1 capability. Upgrade Otter to generate client certificates remotely.',
+        400,
+      )
+    const requestId = randomUUID()
+    const updated = await req.payload.update({
+      collection: 'otter-scanners',
+      id: scanner.id,
+      overrideAccess: true,
+      context: { otterScannerUpdate: true },
+      req,
+      data: {
+        microOtterClientCertRequestId: requestId,
+        microOtterClientCertRequestAction: action,
+        microOtterClientCertStatus: 'pending',
+        microOtterClientCertError: null,
+      },
+    })
+    return { microOtterClientCert: scannerMicroOtterClientCertSummary(updated) }
+  })
+  return json(result, 202)
 }
 
 export const getInternalMicroOtterCredentials: Endpoint['handler'] = async (req) => {
@@ -2883,6 +3080,37 @@ export const otterEndpoints: Endpoint[] = [
         responses: {
           '200': { description: '{configured: boolean}' },
           '400': { description: 'Invalid password' },
+        },
+      },
+    },
+  },
+  {
+    path: '/otter/v1/scanners/:id/micro-otter-client-cert',
+    method: 'post',
+    handler: requestMicroOtterClientCert,
+    custom: {
+      openapi: {
+        summary: 'Request scanner-generated ML-DSA-65 Micro-Otter client certificates',
+        description:
+          'Human Otter Config capability with same-origin browser check and site write access. Instructs a scanner advertising micro-otter-client-cert-v1 to generate (or regenerate) its own ML-DSA-65 client CA and client certificate locally on its next poll. Private keys never leave the scanner.',
+        ...human,
+        parameters: [{ ...idParam, description: 'Scanner ID' }],
+        requestBody: {
+          required: false,
+          content: {
+            'application/json': {
+              schema: {
+                type: 'object',
+                properties: {
+                  action: { type: 'string', enum: ['ensure', 'regenerate'] },
+                },
+              },
+            },
+          },
+        },
+        responses: {
+          '202': { description: '{microOtterClientCert: {...}}' },
+          '400': { description: 'Invalid action or scanner lacks capability' },
         },
       },
     },

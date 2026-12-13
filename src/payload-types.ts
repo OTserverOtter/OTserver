@@ -1275,6 +1275,16 @@ export interface OtterScanner {
   internalMicroOtterPolicyRevision?: string | null;
   internalMicroOtterPolicyExpiresAt?: string | null;
   internalMicroOtterPolicyStale?: boolean | null;
+  microOtterClientCertStatus?: ('uninitialized' | 'pending' | 'ready' | 'error') | null;
+  microOtterClientCaPem?: string | null;
+  microOtterClientCertPem?: string | null;
+  microOtterClientCaFingerprint?: string | null;
+  microOtterClientCertFingerprint?: string | null;
+  microOtterClientCertExpiresAt?: string | null;
+  microOtterClientCertError?: string | null;
+  microOtterClientCertRequestId?: string | null;
+  microOtterClientCertRequestAction?: ('ensure' | 'regenerate') | null;
+  microOtterClientCertFulfilledRequestId?: string | null;
   updatedAt: string;
   createdAt: string;
 }
@@ -1457,7 +1467,7 @@ export interface OtterProfile {
      */
     microOtterPort?: number | null;
     /**
-     * Authentication mode required by target Micro-Otter agents. Store passwords or mTLS client credentials in the write-only Credentials section below.
+     * Authentication mode required by target Micro-Otter agents. Store passwords or custom mTLS credentials below, or let a capable scanner generate its own ML-DSA-65 client certificate.
      */
     microOtterAuthMode?: ('none' | 'password' | 'mtls_pq') | null;
     /**
@@ -1469,11 +1479,11 @@ export interface OtterProfile {
      */
     microOtterTimeoutSeconds?: number | null;
     /**
-     * PEM-encoded ML-DSA-65 CA bundle used to verify Micro-Otter agent certificates.
+     * Optional PEM-encoded ML-DSA-65 CA bundle used to tighten Micro-Otter agent certificate verification. Leave empty to accept any valid ML-DSA-65 server certificate over PQ-TLS 1.3.
      */
     microOtterCaPem?: string | null;
     /**
-     * Map IPv4 addresses (or "*" as a fallback) to 64-character hex SHA-256 leaf certificate fingerprints (colons optional).
+     * Optional map of IPv4 addresses (or "*" as a fallback) to 64-character hex SHA-256 leaf certificate fingerprints (colons optional).
      */
     microOtterPinnedFingerprints?:
       | {
@@ -2980,6 +2990,16 @@ export interface OtterScannersSelect<T extends boolean = true> {
   internalMicroOtterPolicyRevision?: T;
   internalMicroOtterPolicyExpiresAt?: T;
   internalMicroOtterPolicyStale?: T;
+  microOtterClientCertStatus?: T;
+  microOtterClientCaPem?: T;
+  microOtterClientCertPem?: T;
+  microOtterClientCaFingerprint?: T;
+  microOtterClientCertFingerprint?: T;
+  microOtterClientCertExpiresAt?: T;
+  microOtterClientCertError?: T;
+  microOtterClientCertRequestId?: T;
+  microOtterClientCertRequestAction?: T;
+  microOtterClientCertFulfilledRequestId?: T;
   updatedAt?: T;
   createdAt?: T;
 }

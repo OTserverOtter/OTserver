@@ -27,10 +27,13 @@ API and that scanner's own imports. They are not Payload user credentials.
    hardware, and network adapter details as a high-quality `self-report` observation and protocol
    type (`self-report-v2` embeds the full Micro-Otter `inventory-v1` document including installed
    software and security posture). **Query Micro-Otter agents** (`configuration.microOtter`) is
-   also disabled by default; enabling it requires a scanner advertising `micro-otter-v1` plus a
-   fail-closed TLS trust anchor (`configuration.microOtterCaPem` or
-   `configuration.microOtterPinnedFingerprints`). Store Micro-Otter HTTP Basic passwords or
-   ML-DSA-65 mutual PQ-TLS client certificates/keys in the write-only **Credentials** section.
+   also disabled by default; enabling it requires a scanner advertising `micro-otter-v1`. Optional
+   `configuration.microOtterCaPem` or `configuration.microOtterPinnedFingerprints` tighten server
+   verification; when omitted, Otter uses mandatory PQ-TLS 1.3 with any valid ML-DSA-65 server
+   certificate. Store Micro-Otter HTTP Basic passwords or custom ML-DSA-65 mutual PQ-TLS client
+   certificates/keys in the write-only **Credentials** section, or let a scanner advertising
+   `micro-otter-client-cert-v1` generate its own ML-DSA-65 client CA and client certificate locally
+   from the management interface.
 4. Start a manual run from the configuration or create a schedule that references it. Manual runs
    require an explicit authorization confirmation. Scans and imports remain separate: a queued scan
    import can still be processing after Otter finishes the run.
@@ -64,6 +67,7 @@ remains authoritative for that endpoint.
 | `POST /api/otter/v1/scanners`, `GET /api/otter/v1/scanners/{id}`, `POST …/revoke`, `POST …/reenroll` | Human                                       | Scanner enrollment management                                                                 |
 | `GET/POST /api/otter/v1/profiles/{id}/credentials`                                                   | Human                                       | Redacted credential state; encrypted SNMP, OPC UA, and Micro-Otter credential writes          |
 | `GET/POST /api/otter/v1/scanners/{id}/internal-micro-otter-credentials`                              | Human                                       | Redacted state and write-only encrypted password for the scanner's embedded Micro-Otter agent |
+| `POST /api/otter/v1/scanners/{id}/micro-otter-client-cert`                                           | Human                                       | Request scanner-local generation or regeneration of ML-DSA-65 mTLS client/CA certificates     |
 | `POST /api/otter/v1/runs`, `POST /api/otter/v1/runs/{id}/cancel`                                     | Human                                       | Queue manual runs; cancel (no current client calls cancel)                                    |
 
 ## Micro-Otter host inventory
@@ -79,10 +83,18 @@ canonical `micro-otter.inventory` v1 schema for the scanner host itself.
   values on existing configurations to `false`. When disabled, all `microOtter*` configuration
   fields and `microOtterCredentials` are omitted from run snapshots so older scanners continue
   running unchanged.
-- **Fail-closed TLS verification**: Enabling `configuration.microOtter` requires at least one of
-  `configuration.microOtterCaPem` (ML-DSA-65 CA bundle) or
-  `configuration.microOtterPinnedFingerprints` (IPv4 or `"*"` mapped to a 64-hex SHA-256 leaf
-  fingerprint). Trust-all / insecure TLS modes are never allowed.
+- **PQ-TLS server verification**: Enabling `configuration.microOtter` uses mandatory PQ-TLS 1.3
+  (`X25519MLKEM768` + `ML-DSA-65`). Optional `configuration.microOtterCaPem` (ML-DSA-65 CA bundle)
+  or `configuration.microOtterPinnedFingerprints` (IPv4 or `"*"` mapped to a 64-hex SHA-256 leaf
+  fingerprint) tighten server trust; when omitted, Otter accepts any valid, in-window ML-DSA-65
+  server certificate (`trustMode: "unpinned"`).
+- **Scanner-generated mTLS client certificates**: Scanners advertising
+  `micro-otter-client-cert-v1` can generate their own ML-DSA-65 Client CA and client leaf
+  certificate locally on request (`POST /api/otter/v1/scanners/{id}/micro-otter-client-cert`,
+  automatically triggered when saving an `mtls_pq` profile for a scanner with no certificates yet,
+  and auto-initialized before `mtls_pq` runs if no explicit client credentials are stored). Private
+  keys never leave the scanner; the public Client CA PEM and client certificate PEM are reported
+  back and exposed in the management UI for deployment to Micro-Otter agents.
 - **Endpoint security metadata**: `GET /` advertises `Micro-Otter-Encryption: pq-tls-1.3` and
   `Micro-Otter-Auth-Mode: none`, `password`, or `mtls_pq`. Otter reads the headers only over
   verified PQ-TLS and sends no Basic credentials on this request. A server using mTLS still

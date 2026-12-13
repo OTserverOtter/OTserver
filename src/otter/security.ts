@@ -229,7 +229,7 @@ const pemCertificates = (value: string) => {
   return certificates
 }
 
-const validateCaPem = (value: unknown, label: string) => {
+export const validateCaPem = (value: unknown, label: string) => {
   if (typeof value !== 'string' || Buffer.byteLength(value, 'utf8') > 65_536)
     throw new APIError(`${label} must be text of at most 65,536 bytes.`, 400)
   try {
@@ -546,20 +546,6 @@ export const validateOtterConfiguration = (input: unknown) => {
     )
       throw new APIError(
         'Micro-Otter pinned fingerprints must map IPv4 addresses or "*" to 64-hex SHA-256 fingerprints.',
-        400,
-      )
-  }
-  if (config.microOtter === true) {
-    const hasCa =
-      typeof config.microOtterCaPem === 'string' && config.microOtterCaPem.trim().length > 0
-    const hasPins =
-      Boolean(config.microOtterPinnedFingerprints) &&
-      typeof config.microOtterPinnedFingerprints === 'object' &&
-      !Array.isArray(config.microOtterPinnedFingerprints) &&
-      Object.keys(config.microOtterPinnedFingerprints).length > 0
-    if (!hasCa && !hasPins)
-      throw new APIError(
-        'Micro-Otter requires a CA certificate (PEM) or at least one pinned SHA-256 fingerprint.',
         400,
       )
   }

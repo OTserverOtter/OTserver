@@ -4,11 +4,17 @@ import { createPayloadRequest, getPayload } from 'payload'
 import { describe, expect, it, vi } from 'vitest'
 import config from '@/payload.config'
 import { ensureAdminRole } from '../../src/collections/UserRoles'
-import { runOtterNow } from '../../src/otter/controller'
+import {
+  getOtterScanner,
+  pollOtter,
+  requestMicroOtterClientCert,
+  runOtterNow,
+} from '../../src/otter/controller'
 import {
   decryptOtterCredentials,
   encryptOtterCredentials,
   requireCustomSelfReportCapability,
+  tokenDigest,
   validateInternalMicroOtterConfig,
   validateOtterConfiguration,
   validateOtterCredentials,
@@ -139,9 +145,17 @@ describe('Remote Micro-Otter configuration and credentials', () => {
     [{ microOtterPinnedFingerprints: [] }, /pinned fingerprints/],
     [{ microOtterPinnedFingerprints: { [target]: 1 } }, /pinned fingerprints/],
     [{ microOtterPinnedFingerprints: { '192.0.2.256': fingerprint } }, /pinned fingerprints/],
-    [{ microOtter: true, microOtterPinnedFingerprints: {} }, /requires a CA certificate/],
   ])('rejects malformed remote configuration %#', (options, message) => {
     expect(() => validate(options)).toThrow(message)
+  })
+
+  it('accepts unpinned remote Micro-Otter scanning without a CA or pinned fingerprints', () => {
+    const options = {
+      microOtter: true,
+      microOtterAuthMode: 'none',
+      microOtterPinnedFingerprints: {},
+    }
+    expect(validate(options)).toMatchObject(options)
   })
 
   it('accepts the exact scan limit and a wildcard pin without a CA', () => {
@@ -401,6 +415,211 @@ it('selects only compatible legacy credentials and refuses runs without authenti
     expect(mtlsRun.configSnapshot).not.toHaveProperty('microOtterPinnedFingerprints')
     const anonymousRun = await readRun(await queue('none', legacyPair))
     expect(anonymousRun.encryptedCredentialsSnapshot).toBeNull()
+  } finally {
+    vi.unstubAllEnvs()
+  }
+})
+
+it('initializes and fulfills scanner-generated ML-DSA-65 client certificates over the management API', async () => {
+  const payload = await getPayload({ config: await config })
+  const adminRole = await ensureAdminRole(payload)
+  const suffix = randomUUID()
+  const admin = await payload.create({
+    collection: 'users',
+    data: {
+      email: `micro-otter-client-cert-${suffix}@example.com`,
+      name: 'Micro-Otter Cert Admin',
+      password: 'Password123!',
+      role: adminRole.id,
+    },
+    overrideAccess: true,
+  })
+  const site = await payload.create({
+    collection: 'sites',
+    data: { name: `Micro-Otter Cert Site ${suffix}`, type: await siteTypeID(payload) },
+    overrideAccess: true,
+  })
+  const scannerToken = `otter-cert-token-${randomUUID()}-${randomUUID()}`
+  const scanner = await payload.create({
+    collection: 'otter-scanners',
+    context: { otterScannerUpdate: true },
+    data: {
+      capabilities: ['scan-v2', 'controller-v1', 'micro-otter-v1', 'micro-otter-client-cert-v1'],
+      credentialExpiresAt: new Date(Date.now() + 86_400_000).toISOString(),
+      credentialHash: tokenDigest(scannerToken),
+      enabled: true,
+      name: `Micro-Otter Cert Scanner ${suffix}`,
+      site: site.id,
+      version: '0.4.0',
+    },
+    overrideAccess: true,
+  })
+
+  const origin = 'https://otserver.example'
+  const humanRequest = async (url: string, method: string, body?: unknown) =>
+    createPayloadRequest({
+      config: await config,
+      request: new Request(url, {
+        method,
+        headers: {
+          ...(body !== undefined ? { 'content-type': 'application/json' } : {}),
+          origin,
+        },
+        ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+      }),
+    }).then((req) => {
+      req.user = { ...admin, collection: 'users' }
+      req.routeParams = { id: String(scanner.id) }
+      return req
+    })
+
+  const scannerPoll = async (report: Record<string, unknown>) => {
+    const req = await createPayloadRequest({
+      config: await config,
+      request: new Request(`${origin}/api/otter/v1/poll`, {
+        method: 'POST',
+        headers: {
+          authorization: `Otter ${scannerToken}`,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({
+          version: '0.4.0',
+          buildTarget: 'x86_64-unknown-linux-gnu',
+          osVersion: 'Linux',
+          binaryDigest: 'b'.repeat(64),
+          capabilities: [
+            'scan-v2',
+            'controller-v1',
+            'micro-otter-v1',
+            'micro-otter-client-cert-v1',
+          ],
+          interfaces: ['eth0'],
+          ...report,
+        }),
+      }),
+    })
+    return pollOtter(req)
+  }
+
+  // Saving an mTLS profile automatically requests scanner client certificate initialization.
+  const profile = await payload.create({
+    collection: 'otter-profiles',
+    data: {
+      configuration: {
+        microOtter: true,
+        microOtterAuthMode: 'mtls_pq',
+        targets: [target],
+      },
+      name: `Micro-Otter mTLS Profile ${suffix}`,
+      scanner: scanner.id,
+      site: site.id,
+    },
+    overrideAccess: false,
+    user: admin,
+  })
+
+  // Scanner polls before generating: receives microOtterClientCertRequest with action "ensure".
+  const firstPollRes = await scannerPoll({
+    microOtterClientCert: { state: 'uninitialized' },
+  })
+  expect(firstPollRes.status).toBe(200)
+  const firstPoll = (await firstPollRes.json()) as {
+    microOtterClientCertRequest?: { action: string; requestId: string }
+  }
+  expect(firstPoll.microOtterClientCertRequest?.action).toBe('ensure')
+  const firstRequestId = firstPoll.microOtterClientCertRequest?.requestId
+  expect(firstRequestId).toBeTruthy()
+
+  // Scanner fulfills the request with ML-DSA-65 public certs and fingerprints.
+  const caFp = '1'.repeat(64)
+  const clientFp = '2'.repeat(64)
+  const expiresAt = new Date(Date.now() + 365 * 86_400_000).toISOString()
+  const secondPollRes = await scannerPoll({
+    microOtterClientCert: {
+      state: 'ready',
+      caCertPem: testMicroOtterCertificate,
+      clientCertPem: testMicroOtterCertificate,
+      caFingerprint: caFp,
+      clientFingerprint: clientFp,
+      expiresAt,
+      requestId: firstRequestId,
+    },
+  })
+  expect(secondPollRes.status).toBe(200)
+  const secondPoll = (await secondPollRes.json()) as {
+    microOtterClientCertRequest?: unknown
+  }
+  expect(secondPoll.microOtterClientCertRequest).toBeUndefined()
+
+  // Human GET /api/otter/v1/scanners/:id exposes public CA & client cert PEMs.
+  const readRes = await getOtterScanner(
+    await humanRequest(`${origin}/api/otter/v1/scanners/${scanner.id}`, 'GET'),
+  )
+  expect(readRes.status).toBe(200)
+  const scannerSummary = (await readRes.json()) as {
+    microOtterClientCert: {
+      caCertPem: string | null
+      caFingerprint: string | null
+      clientCertPem: string | null
+      clientFingerprint: string | null
+      pending: boolean
+      status: string
+    }
+  }
+  expect(scannerSummary.microOtterClientCert).toMatchObject({
+    status: 'ready',
+    pending: false,
+    caCertPem: testMicroOtterCertificate,
+    clientCertPem: testMicroOtterCertificate,
+    caFingerprint: caFp,
+    clientFingerprint: clientFp,
+  })
+
+  // Queueing an mTLS run without stored mTLS credentials succeeds using the scanner's managed cert.
+  vi.stubEnv('OTSERVER_PUBLIC_URL', origin)
+  try {
+    const runReq = await humanRequest(`${origin}/api/otter/v1/runs`, 'POST', {
+      authorized: true,
+      profileID: String(profile.id),
+      scannerID: String(scanner.id),
+    })
+    const runRes = await runOtterNow(runReq)
+    expect(runRes.status).toBe(201)
+    const { id: runId } = (await runRes.json()) as { id: string }
+    const runDoc = await payload.findByID({ collection: 'otter-runs', id: runId })
+    expect(decryptOtterCredentials(runDoc.encryptedCredentialsSnapshot)).not.toHaveProperty(
+      'microOtterCredentials',
+    )
+    expect(runDoc.configSnapshot).toMatchObject({
+      microOtter: true,
+      microOtterAuthMode: 'mtls_pq',
+    })
+
+    // Explicit regenerate request via POST /api/otter/v1/scanners/:id/micro-otter-client-cert.
+    const regenRes = await requestMicroOtterClientCert(
+      await humanRequest(
+        `${origin}/api/otter/v1/scanners/${scanner.id}/micro-otter-client-cert`,
+        'POST',
+        { action: 'regenerate' },
+      ),
+    )
+    expect(regenRes.status).toBe(202)
+    const thirdPollRes = await scannerPoll({
+      microOtterClientCert: {
+        state: 'ready',
+        caCertPem: testMicroOtterCertificate,
+        clientCertPem: testMicroOtterCertificate,
+        caFingerprint: caFp,
+        clientFingerprint: clientFp,
+        expiresAt,
+        requestId: firstRequestId,
+      },
+    })
+    const thirdPoll = (await thirdPollRes.json()) as {
+      microOtterClientCertRequest?: { action: string; requestId: string }
+    }
+    expect(thirdPoll.microOtterClientCertRequest?.action).toBe('regenerate')
+    expect(thirdPoll.microOtterClientCertRequest?.requestId).not.toBe(firstRequestId)
   } finally {
     vi.unstubAllEnvs()
   }

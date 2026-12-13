@@ -313,9 +313,10 @@ describe('Otter security and scheduling boundaries', () => {
     expect(() =>
       validateOtterConfiguration({ targets: ['192.0.2.1'], microOtter: 'true' }),
     ).toThrow(/boolean/i)
-    expect(() => validateOtterConfiguration({ targets: ['192.0.2.1'], microOtter: true })).toThrow(
-      /CA certificate.*fingerprint/i,
-    )
+    expect(validateOtterConfiguration({ targets: ['192.0.2.1'], microOtter: true })).toMatchObject({
+      targets: ['192.0.2.1'],
+      microOtter: true,
+    })
     expect(() => validateOtterConfiguration({ targets: ['192.0.2.1'], microOtterPort: 0 })).toThrow(
       /port/i,
     )
