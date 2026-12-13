@@ -26,6 +26,7 @@ const mocks = vi.hoisted(() => ({
     site?: { value: unknown }
     scanner?: { value: unknown }
     'configuration.microOtter'?: { value: unknown }
+    'configuration.microOtterAuthMode'?: { value: unknown }
   },
   selection: { count: 0, getQueryParams: vi.fn(() => ''), selectAll: 'none', selected: {} } as {
     count: number
@@ -222,6 +223,8 @@ import ImportInstructions from '../../src/components/ImportInstructions'
 import SiteIDField from '../../src/components/SiteIDField'
 import OtterCredentialsField from '../../src/components/OtterCredentialsField'
 import OtterInterfaceField from '../../src/components/OtterInterfaceField'
+import OtterInternalMicroOtterPasswordField from '../../src/components/OtterInternalMicroOtterPasswordField'
+import OtterMicroOtterClientCertField from '../../src/components/OtterMicroOtterClientCertField'
 import OtterMicroOtterNotice from '../../src/components/OtterMicroOtterNotice'
 import HostInventory from '../../src/components/AssetView/HostInventory'
 import HostSoftwareTable from '../../src/components/AssetView/HostSoftwareTable'
@@ -2511,5 +2514,522 @@ describe('remaining Otter component states', () => {
         .find((button) => button.textContent === 'Remove Micro-Otter credential')!
         .click()
     })
+  })
+
+  it('configures and clears the internal Micro-Otter password in OtterInternalMicroOtterPasswordField', async () => {
+    mocks.collectionSlug = 'otter-scanners'
+    mocks.documentID = undefined
+    await renderFresh(createElement(OtterInternalMicroOtterPasswordField))
+    expect(container.textContent).toContain(
+      'Save this scanner before configuring an internal Micro-Otter password.',
+    )
+
+    mocks.documentID = 'scanner-pw-1'
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce({ ok: false }))
+    await renderFresh(createElement(OtterInternalMicroOtterPasswordField))
+    expect(container.textContent).toContain('Loading...')
+
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValueOnce(new Error('offline')))
+    await renderFresh(createElement(OtterInternalMicroOtterPasswordField))
+    expect(container.textContent).toContain('Loading...')
+
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ configured: false }) })
+      .mockResolvedValueOnce({ ok: false, json: async () => ({ message: 'Too short' }) })
+      .mockResolvedValueOnce({ ok: false, json: async () => ({ error: 'Rejected by policy' }) })
+      .mockResolvedValueOnce({
+        ok: false,
+        json: async () => {
+          throw new Error('bad json')
+        },
+      })
+      .mockRejectedValueOnce(new Error('network down'))
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ configured: true }) })
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ configured: false }) })
+    vi.stubGlobal('fetch', fetchMock)
+
+    await renderFresh(createElement(OtterInternalMicroOtterPasswordField))
+    expect(container.textContent).toContain('Not configured')
+    expect(
+      [...container.querySelectorAll('button')].find((b) => b.textContent === 'Clear password'),
+    ).toBeUndefined()
+
+    const input = container.querySelector<HTMLInputElement>('#internal-micro-otter-password')!
+    const saveButton = () =>
+      [...container.querySelectorAll('button')].find((b) => b.textContent === 'Save password')!
+    expect(saveButton().disabled).toBe(true)
+
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(
+        input,
+        'super-secret-pass',
+      )
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    expect(saveButton().disabled).toBe(false)
+
+    // 1. Server error with message
+    await act(async () => {
+      saveButton().click()
+    })
+    expect(container.textContent).toContain('Too short')
+
+    // 2. Server error with error field
+    await act(async () => {
+      saveButton().click()
+    })
+    expect(container.textContent).toContain('Rejected by policy')
+
+    // 3. Server error with unparseable body (fallback message)
+    await act(async () => {
+      saveButton().click()
+    })
+    expect(container.textContent).toContain('Could not update internal Micro-Otter password.')
+
+    // 4. Network error
+    await act(async () => {
+      saveButton().click()
+    })
+    expect(container.textContent).toContain(
+      'Network error while saving internal Micro-Otter password.',
+    )
+
+    // 5. Successful save
+    await act(async () => {
+      saveButton().click()
+    })
+    expect(container.textContent).toContain('Configured')
+    expect(container.textContent).toContain('Internal Micro-Otter password encrypted and saved.')
+    expect(input.value).toBe('')
+
+    // 6. Clear password
+    const clearButton = [...container.querySelectorAll('button')].find(
+      (b) => b.textContent === 'Clear password',
+    )!
+    await act(async () => {
+      clearButton.click()
+    })
+    expect(container.textContent).toContain('Not configured')
+    expect(container.textContent).toContain('Internal Micro-Otter password cleared.')
+  })
+
+  it('manages scanner-generated mTLS client certificates in OtterMicroOtterClientCertField', async () => {
+    mocks.collectionSlug = 'otter-scanners'
+    mocks.documentID = undefined
+    await renderFresh(createElement(OtterMicroOtterClientCertField))
+    expect(container.textContent).toContain(
+      'Save and enroll this scanner before generating Micro-Otter mTLS client certificates.',
+    )
+
+    mocks.documentID = 'scanner-cert-1'
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce({ ok: false }))
+    await renderFresh(createElement(OtterMicroOtterClientCertField))
+    expect(container.textContent).toContain('Not initialized')
+    expect(container.textContent).toContain('has not advertised the micro-otter-client-cert-v1')
+
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValueOnce(new Error('offline')))
+    await renderFresh(createElement(OtterMicroOtterClientCertField))
+    expect(container.textContent).toContain('Not initialized')
+
+    // Non-array capabilities + error status
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          capabilities: null,
+          microOtterClientCert: {
+            caCertPem: null,
+            caFingerprint: null,
+            clientCertPem: null,
+            clientFingerprint: null,
+            error: 'Keystore full',
+            expiresAt: null,
+            pending: false,
+            status: 'error',
+          },
+        }),
+      }),
+    )
+    await renderFresh(createElement(OtterMicroOtterClientCertField))
+    expect(container.textContent).toContain('Error')
+    expect(container.textContent).toContain('Keystore full')
+
+    // Full lifecycle with polling, copy, download, regenerate, and errors
+    const pendingCert = {
+      caCertPem: null,
+      caFingerprint: null,
+      clientCertPem: null,
+      clientFingerprint: null,
+      error: null,
+      expiresAt: null,
+      pending: true,
+      status: 'pending' as const,
+    }
+    const readyCert = {
+      caCertPem: '-----BEGIN CERTIFICATE-----\nCA\n-----END CERTIFICATE-----',
+      caFingerprint: 'AA:BB:CC',
+      clientCertPem: '-----BEGIN CERTIFICATE-----\nCLIENT\n-----END CERTIFICATE-----',
+      clientFingerprint: 'DD:EE:FF',
+      error: null,
+      expiresAt: '2027-01-01T00:00:00Z',
+      pending: false,
+      status: 'ready' as const,
+    }
+
+    const intervalCallbacks: Array<() => void> = []
+    const setIntervalSpy = vi.spyOn(window, 'setInterval').mockImplementation(((
+      cb: TimerHandler,
+    ) => {
+      if (typeof cb === 'function') intervalCallbacks.push(cb as () => void)
+      return 42
+    }) as unknown as typeof window.setInterval)
+    const clearIntervalSpy = vi.spyOn(window, 'clearInterval').mockImplementation(() => {})
+
+    const fetchMock = vi
+      .fn()
+      // Initial load: supported, uninitialized
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          capabilities: ['micro-otter-client-cert-v1'],
+          microOtterClientCert: { ...pendingCert, pending: false, status: 'uninitialized' },
+        }),
+      })
+      // POST ensure -> error with message
+      .mockResolvedValueOnce({ ok: false, json: async () => ({ message: 'Scanner busy' }) })
+      // POST ensure -> error with error field
+      .mockResolvedValueOnce({ ok: false, json: async () => ({ error: 'Forbidden' }) })
+      // POST ensure -> unparseable error fallback
+      .mockResolvedValueOnce({
+        ok: false,
+        json: async () => {
+          throw new Error('bad json')
+        },
+      })
+      // POST ensure -> network error
+      .mockRejectedValueOnce(new Error('network error'))
+      // POST ensure -> success pending
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ microOtterClientCert: pendingCert }),
+      })
+      // Poll 1 -> network error (ignored)
+      .mockRejectedValueOnce(new Error('poll fail'))
+      // Poll 2 -> !res.ok (ignored)
+      .mockResolvedValueOnce({ ok: false })
+      // Poll 3 -> ready
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          capabilities: ['micro-otter-client-cert-v1'],
+          microOtterClientCert: readyCert,
+        }),
+      })
+      // POST regenerate -> success pending
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ microOtterClientCert: pendingCert }),
+      })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const writeText = vi
+      .fn()
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(new Error('clipboard denied'))
+      .mockResolvedValueOnce(undefined)
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    })
+
+    const createObjectURL = vi.fn(() => 'blob:mock-ca')
+    const revokeObjectURL = vi.fn()
+    vi.stubGlobal('URL', { ...URL, createObjectURL, revokeObjectURL })
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+
+    try {
+      await renderFresh(createElement(OtterMicroOtterClientCertField))
+      expect(container.textContent).toContain('Generate client certificates')
+
+      const genButton = () =>
+        [...container.querySelectorAll('button')].find((b) =>
+          b.textContent?.includes('client certificates'),
+        )!
+
+      await act(async () => {
+        genButton().click()
+      })
+      expect(container.textContent).toContain('Scanner busy')
+
+      await act(async () => {
+        genButton().click()
+      })
+      expect(container.textContent).toContain('Forbidden')
+
+      await act(async () => {
+        genButton().click()
+      })
+      expect(container.textContent).toContain('Could not request scanner certificate generation.')
+
+      await act(async () => {
+        genButton().click()
+      })
+      expect(container.textContent).toContain(
+        'Network error while requesting scanner certificate generation.',
+      )
+
+      await act(async () => {
+        genButton().click()
+      })
+      expect(container.textContent).toContain('Pending scanner generation...')
+      expect(container.textContent).toContain('Certificate initialization requested.')
+      expect(intervalCallbacks.length).toBeGreaterThan(0)
+
+      // Exercise polling: rejection, !ok, then ready
+      const poll = intervalCallbacks.at(-1)!
+      await act(async () => {
+        poll()
+        await new Promise((resolve) => setTimeout(resolve, 0))
+      })
+      await act(async () => {
+        poll()
+        await new Promise((resolve) => setTimeout(resolve, 0))
+      })
+      await act(async () => {
+        poll()
+        await new Promise((resolve) => setTimeout(resolve, 0))
+      })
+
+      expect(container.textContent).toContain('Ready')
+      expect(container.textContent).toContain('Regenerate client certificates')
+      expect(container.textContent).toContain('AA:BB:CC')
+      expect(container.textContent).toContain('DD:EE:FF')
+      expect(container.textContent).toContain('2027-01-01T00:00:00Z')
+
+      // Copy Client CA (success), Copy Client Cert (failure then success)
+      await act(async () => {
+        ;[...container.querySelectorAll('button')]
+          .find((b) => b.textContent === 'Copy Client CA (PEM)')!
+          .click()
+      })
+      expect(container.textContent).toContain('Client CA PEM copied to clipboard.')
+
+      await act(async () => {
+        ;[...container.querySelectorAll('button')]
+          .find((b) => b.textContent === 'Copy Client Cert (PEM)')!
+          .click()
+      })
+      expect(container.textContent).toContain('Could not copy Client certificate PEM to clipboard.')
+
+      await act(async () => {
+        ;[...container.querySelectorAll('button')]
+          .find((b) => b.textContent === 'Copy Client Cert (PEM)')!
+          .click()
+      })
+      expect(container.textContent).toContain('Client certificate PEM copied to clipboard.')
+
+      // Download Client CA (.pem)
+      await act(async () => {
+        ;[...container.querySelectorAll('button')]
+          .find((b) => b.textContent === 'Download Client CA (.pem)')!
+          .click()
+      })
+      expect(createObjectURL).toHaveBeenCalledTimes(1)
+      expect(clickSpy).toHaveBeenCalledTimes(1)
+      expect(revokeObjectURL).toHaveBeenCalledWith('blob:mock-ca')
+
+      // Trigger regenerate
+      await act(async () => {
+        genButton().click()
+      })
+      expect(container.textContent).toContain('Regeneration requested.')
+    } finally {
+      setIntervalSpy.mockRestore()
+      clearIntervalSpy.mockRestore()
+      clickSpy.mockRestore()
+    }
+  })
+
+  it('handles mtls_pq scanner-managed client certificate actions in OtterMicroOtterNotice', async () => {
+    mocks.collectionSlug = 'otter-profiles'
+    mocks.documentID = 'profile-mtls-1'
+    mocks.formFields = {
+      scanner: { value: 'scanner-mtls-1' },
+      'configuration.microOtter': { value: true },
+      'configuration.microOtterAuthMode': { value: 'mtls_pq' },
+    }
+
+    const pendingCert = {
+      caCertPem: null,
+      caFingerprint: null,
+      clientCertPem: null,
+      clientFingerprint: null,
+      error: null,
+      expiresAt: null,
+      pending: true,
+      status: 'pending' as const,
+    }
+    const readyCert = {
+      caCertPem: '-----BEGIN CERTIFICATE-----\nCA-PEM\n-----END CERTIFICATE-----',
+      caFingerprint: '11:22',
+      clientCertPem: null,
+      clientFingerprint: null,
+      error: null,
+      expiresAt: null,
+      pending: false,
+      status: 'ready' as const,
+    }
+
+    const intervalCallbacks: Array<() => void> = []
+    const setIntervalSpy = vi.spyOn(window, 'setInterval').mockImplementation(((
+      cb: TimerHandler,
+    ) => {
+      if (typeof cb === 'function') intervalCallbacks.push(cb as () => void)
+      return 77
+    }) as unknown as typeof window.setInterval)
+    const clearIntervalSpy = vi.spyOn(window, 'clearInterval').mockImplementation(() => {})
+
+    const fetchMock = vi
+      .fn()
+      // Initial load: uninitialized
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          id: 'scanner-mtls-1',
+          capabilities: ['micro-otter-v1', 'micro-otter-client-cert-v1'],
+          microOtterClientCert: { ...pendingCert, pending: false, status: 'uninitialized' },
+        }),
+      })
+      // POST ensure -> error with message
+      .mockResolvedValueOnce({ ok: false, json: async () => ({ message: 'Not allowed' }) })
+      // POST ensure -> error with error
+      .mockResolvedValueOnce({ ok: false, json: async () => ({ error: 'Denied' }) })
+      // POST ensure -> fallback error
+      .mockResolvedValueOnce({
+        ok: false,
+        json: async () => {
+          throw new Error('bad json')
+        },
+      })
+      // POST ensure -> network error
+      .mockRejectedValueOnce(new Error('offline'))
+      // POST ensure -> pending
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ microOtterClientCert: pendingCert }),
+      })
+      // Poll 1 -> network error
+      .mockRejectedValueOnce(new Error('poll fail'))
+      // Poll 2 -> !ok
+      .mockResolvedValueOnce({ ok: false })
+      // Poll 3 -> ready
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          id: 'scanner-mtls-1',
+          capabilities: ['micro-otter-v1', 'micro-otter-client-cert-v1'],
+          microOtterClientCert: readyCert,
+        }),
+      })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const writeText = vi
+      .fn()
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(new Error('clipboard failed'))
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    })
+
+    try {
+      await renderFresh(createElement(OtterMicroOtterNotice))
+      expect(container.textContent).toContain('micro-otter-client-cert-v1')
+      expect(container.textContent).toContain('Not initialized')
+
+      const genBtn = () =>
+        [...container.querySelectorAll('button')].find(
+          (b) => b.textContent === 'Generate certificates on scanner',
+        )!
+
+      await act(async () => {
+        genBtn().click()
+      })
+      expect(container.textContent).toContain('Not allowed')
+
+      await act(async () => {
+        genBtn().click()
+      })
+      expect(container.textContent).toContain('Denied')
+
+      await act(async () => {
+        genBtn().click()
+      })
+      expect(container.textContent).toContain('Could not request scanner certificate generation.')
+
+      await act(async () => {
+        genBtn().click()
+      })
+      expect(container.textContent).toContain(
+        'Network error while requesting scanner certificate generation.',
+      )
+
+      await act(async () => {
+        genBtn().click()
+      })
+      expect(container.textContent).toContain('Pending generation on next poll...')
+      expect(container.textContent).toContain(
+        'Scanner will generate its ML-DSA-65 client certificates on the next poll.',
+      )
+
+      const poll = intervalCallbacks.at(-1)!
+      await act(async () => {
+        poll()
+        await new Promise((resolve) => setTimeout(resolve, 0))
+      })
+      await act(async () => {
+        poll()
+        await new Promise((resolve) => setTimeout(resolve, 0))
+      })
+      await act(async () => {
+        poll()
+        await new Promise((resolve) => setTimeout(resolve, 0))
+      })
+
+      expect(container.textContent).toContain('Ready')
+      await act(async () => {
+        ;[...container.querySelectorAll('button')]
+          .find((b) => b.textContent === 'Copy Scanner Client CA (PEM)')!
+          .click()
+      })
+      expect(container.textContent).toContain('Scanner Client CA (PEM) copied to clipboard.')
+
+      await act(async () => {
+        ;[...container.querySelectorAll('button')]
+          .find((b) => b.textContent === 'Copy Scanner Client CA (PEM)')!
+          .click()
+      })
+      expect(container.textContent).toContain('Could not copy Client CA (PEM) to clipboard.')
+
+      // Also cover error status display
+      vi.stubGlobal(
+        'fetch',
+        vi.fn().mockResolvedValueOnce({
+          ok: true,
+          json: async () => ({
+            id: 'scanner-mtls-1',
+            capabilities: ['micro-otter-v1', 'micro-otter-client-cert-v1'],
+            microOtterClientCert: { ...pendingCert, pending: false, status: 'error' },
+          }),
+        }),
+      )
+      await renderFresh(createElement(OtterMicroOtterNotice))
+      expect(container.textContent).toContain('Error')
+    } finally {
+      setIntervalSpy.mockRestore()
+      clearIntervalSpy.mockRestore()
+    }
   })
 })
