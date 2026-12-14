@@ -579,7 +579,53 @@ const runInput = async (
         400,
       )
     const authMode = configSnapshot.microOtterAuthMode
-    if (authMode === 'password' || authMode === 'mtls_pq') {
+    if (authMode === 'auto' || authMode === undefined) {
+      delete configSnapshot.microOtterAuthMode
+      const credentials = decryptOtterCredentials(encryptedCredentials)
+      const selected: Array<Record<string, unknown>> = []
+      for (const value of asCredentialList(credentials.microOtterCredentials)) {
+        if (!value || typeof value !== 'object' || Array.isArray(value)) continue
+        const {
+          authMode: entryMode,
+          username,
+          password,
+          clientCertPem,
+          clientKeyPem,
+        } = value as Record<string, unknown>
+        if (
+          (entryMode === undefined || entryMode === 'password') &&
+          typeof password === 'string' &&
+          password.length > 0
+        ) {
+          selected.push({
+            authMode: 'password',
+            ...(typeof username === 'string' ? { username } : {}),
+            password,
+          })
+        } else if (
+          (entryMode === undefined || entryMode === 'mtls_pq') &&
+          typeof clientCertPem === 'string' &&
+          clientCertPem.trim() &&
+          typeof clientKeyPem === 'string' &&
+          clientKeyPem.trim()
+        ) {
+          selected.push({ authMode: 'mtls_pq', clientCertPem, clientKeyPem })
+        } else if (entryMode === 'none') {
+          selected.push({ authMode: 'none' })
+        }
+      }
+      if (selected.length > 0) {
+        if (selected.length < 8 && !selected.some((entry) => entry.authMode === 'none')) {
+          selected.push({ authMode: 'none' })
+        }
+        credentials.microOtterCredentials = selected
+        runEncryptedCredentials = encryptOtterCredentials(credentials)
+      } else if ('microOtterCredentials' in credentials) {
+        delete credentials.microOtterCredentials
+        runEncryptedCredentials =
+          Object.keys(credentials).length > 0 ? encryptOtterCredentials(credentials) : null
+      }
+    } else if (authMode === 'password' || authMode === 'mtls_pq') {
       const credentials = decryptOtterCredentials(encryptedCredentials)
       const selected = []
       for (const value of asCredentialList(credentials.microOtterCredentials)) {

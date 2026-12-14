@@ -1467,9 +1467,9 @@ export interface OtterProfile {
      */
     microOtterPort?: number | null;
     /**
-     * Authentication mode required by target Micro-Otter agents. Store passwords or custom mTLS credentials below, or let a capable scanner generate its own ML-DSA-65 client certificate.
+     * Authentication mode for target Micro-Otter agents. Auto negotiates per target using all stored Micro-Otter credentials and falls back to unauthenticated PQ-TLS when no auth is required. Choose None, Password, or Mutual PQ-TLS to restrict scans to a single mode.
      */
-    microOtterAuthMode?: ('none' | 'password' | 'mtls_pq') | null;
+    microOtterAuthMode?: ('auto' | 'none' | 'password' | 'mtls_pq') | null;
     /**
      * Optional IPv4 addresses or CIDR ranges to query for Micro-Otter. Leave empty to query the scan targets above.
      */
