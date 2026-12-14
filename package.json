@@ -35,7 +35,7 @@
     "@payloadcms/ui": "3.96.0",
     "@seshuk/payload-plugin-openapi": "0.2.3",
     "@xyflow/react": "^12.12.1",
-    "ajv": "8.18.0",
+    "ajv": "8.20.0",
     "croner": "10.0.1",
     "cross-env": "^7.0.3",
     "graphql": "^16.15.0",
