@@ -23,6 +23,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
+          submodules: recursive
           fetch-depth: 0
           persist-credentials: false
       - name: Verify stable release tag on main
@@ -54,7 +55,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
-          submodules: true
+          submodules: recursive
           fetch-depth: 0
           persist-credentials: false
       - uses: pnpm/action-setup@v6
@@ -117,6 +118,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
+          submodules: recursive
           persist-credentials: false
       - uses: docker/setup-buildx-action@v3
       - uses: docker/build-push-action@v6

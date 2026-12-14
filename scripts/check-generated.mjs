@@ -4,7 +4,11 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const root = fileURLToPath(new URL('..', import.meta.url))
-const generatedFiles = ['src/payload-types.ts', 'src/app/(payload)/admin/importMap.js']
+const generatedFiles = [
+  'src/payload-types.ts',
+  'src/app/(payload)/admin/importMap.js',
+  'src/importers/microOtterInventory.generated.ts',
+]
 const snapshot = () =>
   Promise.all(
     generatedFiles.map(async (file) => [file, await readFile(path.resolve(root, file), 'utf8')]),
@@ -17,17 +21,16 @@ const run = (args) => {
 }
 
 const before = await snapshot()
-for (const script of ['generate:types', 'generate:importmap']) run(['run', script])
+for (const script of ['generate:types', 'generate:importmap', 'generate:micro-otter-types'])
+  run(['run', script])
 run(['exec', 'prettier', '--write', generatedFiles[1]])
 
 const after = await snapshot()
 const changed = generatedFiles.filter((file) => before.get(file) !== after.get(file))
 if (changed.length) {
-  console.error(
-    `Generated Payload artifacts were stale:\n${changed.map((file) => `- ${file}`).join('\n')}`,
-  )
+  console.error(`Generated artifacts were stale:\n${changed.map((file) => `- ${file}`).join('\n')}`)
   console.error('Review and commit the regenerated files, then rerun pnpm check:generated.')
   process.exitCode = 1
 } else {
-  console.log('Generated Payload artifacts are up to date.')
+  console.log('Generated artifacts are up to date.')
 }

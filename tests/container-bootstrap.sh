@@ -68,6 +68,34 @@ fi
   'const assert = require("node:assert/strict"); assert.equal(process.env.NODE_OPTIONS, "--max-old-space-size=2048"); assert.ok(require("node:v8").getHeapStatistics().heap_size_limit >= 2048 * 1024 ** 2)'
 "$RUNTIME" run --rm --env NODE_OPTIONS=--max-old-space-size=768 "$IMAGE" node -e \
   'const assert = require("node:assert/strict"); const heap = require("node:v8").getHeapStatistics().heap_size_limit / 1024 ** 2; assert.ok(heap >= 768 && heap < 900)'
+"$RUNTIME" run --rm -i "$IMAGE" node --import tsx --input-type=module -e '
+  import assert from "node:assert/strict";
+  import { X509Certificate } from "node:crypto";
+  import { readFileSync } from "node:fs";
+  import { validateOtterConfiguration, validateOtterCredentials } from "./src/otter/security.ts";
+  import { validateMicroOtterInventoryV1 } from "./src/importers/microOtter.ts";
+  import { MAX_OTTER_IMPORT_FILE_SIZE } from "./src/importers/otterScanSize.ts";
+
+  const certificate = new X509Certificate(readFileSync(0)).toString();
+  // Public seed for the fixture certificate, wrapped in PKCS#8.
+  const key = (seed) => {
+    const der = Buffer.from(`3034020100300b060960864801650304031204228020${seed.repeat(32)}`, "hex");
+    const lines = der.toString("base64").match(/.{1,64}/g).join("\n");
+    return `-----BEGIN PRIVATE KEY-----\n${lines}\n-----END PRIVATE KEY-----`;
+  };
+  const credentials = (seed) => ({
+    microOtterCredentials: [{ authMode: "mtls_pq", clientCertPem: certificate, clientKeyPem: key(seed) }],
+  });
+  validateOtterConfiguration({ targets: ["192.0.2.1"], microOtter: true, microOtterCaPem: certificate });
+  validateOtterCredentials(credentials("ab"));
+  assert.throws(() => validateOtterCredentials(credentials("cd")), /matching unencrypted PKCS#8 private key/);
+  assert.equal(validateMicroOtterInventoryV1({
+    schema: "micro-otter.inventory", schema_version: 1,
+    agent: { id: "550e8400-e29b-41d4-a716-446655440000", version: "0.1.0" },
+  }).valid, true);
+  assert.ok(MAX_OTTER_IMPORT_FILE_SIZE > 0);
+  console.log(`Micro-Otter contracts and ML-DSA-65 key validation passed (Node ${process.version}, OpenSSL ${process.versions.openssl}).`);
+' < "$ROOT/tests/fixtures/micro-otter-test-certificate.der"
 "$RUNTIME" network create "$NETWORK" >/dev/null
 "$RUNTIME" volume create "$UPLOADS" >/dev/null
 # shortcut: test-only per-thread TCMalloc fallback; remove when MongoDB supports the runner's kernel.

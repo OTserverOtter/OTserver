@@ -273,8 +273,15 @@ export const bindImportedIdentity = async (
       addresses: [],
       source: text(req.context.identityImportSource) || 'unknown',
     })
+  const primaryMacEndpoints = evidence.filter(
+    (endpoint) => endpoint.macAddress === input.macAddress,
+  )
+  const ownsPrimaryAddress = (endpoint: (typeof evidence)[number], address: string) =>
+    endpoint.macAddress === input.macAddress &&
+    (primaryMacEndpoints.length === 1 ||
+      endpoint.addresses.some((entry) => entry.address === address))
   for (const endpoint of evidence) {
-    if (endpoint.macAddress === input.macAddress && input.ipAddress && isIP(input.ipAddress)) {
+    if (input.ipAddress && isIP(input.ipAddress) && ownsPrimaryAddress(endpoint, input.ipAddress)) {
       endpoint.addresses = [
         {
           address: input.ipAddress,
@@ -285,7 +292,7 @@ export const bindImportedIdentity = async (
       ]
     }
   }
-  const bound: NetworkEndpoint[] = []
+  const coalesced = new Map<string, (typeof evidence)[number]>()
   for (const endpoint of evidence) {
     const bindingKey = endpointBindingKey(
       site,
@@ -293,6 +300,24 @@ export const bindImportedIdentity = async (
       asset.id,
       endpoint.interfaceKey || '',
     )
+    const previous = coalesced.get(bindingKey)
+    if (!previous) {
+      coalesced.set(bindingKey, { ...endpoint, addresses: [...endpoint.addresses] })
+      continue
+    }
+    const seen = new Set(previous.addresses.map(({ address }) => address))
+    const addresses = [
+      ...previous.addresses,
+      ...endpoint.addresses.filter(({ address }) => !seen.has(address)),
+    ]
+    const preferIncoming = previous.addresses.length === 0 && endpoint.addresses.length > 0
+    coalesced.set(bindingKey, {
+      ...(preferIncoming ? endpoint : previous),
+      addresses,
+    })
+  }
+  const bound: NetworkEndpoint[] = []
+  for (const [bindingKey, endpoint] of coalesced) {
     const existing = await req.payload.find({
       collection: 'network-endpoints',
       depth: 0,
@@ -359,7 +384,7 @@ export const bindImportedIdentity = async (
           ? (input.observations || []).flatMap((observation) => {
               const observationFields = observation.mergeFields || observation.fields
               const address = text(observationFields.ipAddress)
-              if (!isIP(address)) return []
+              if (!isIP(address) || !ownsPrimaryAddress(endpoint, address)) return []
               return [
                 {
                   data: {

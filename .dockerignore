@@ -13,3 +13,5 @@
 !src/**
 !public/
 !public/**
+!otserver-otter/contracts/scan-size-limits.json
+!otserver-otter/micro-otter/contracts/inventory-v1.schema.json

@@ -30,10 +30,12 @@ import {
   requireOtterScanner,
   scannerIDFromRequest,
   tokenDigest,
+  validateInternalMicroOtterConfig,
   validateOtterConfiguration,
   validateOtterCredentials,
 } from '../../src/otter/security'
 import { cronForSchedule, dueOccurrence, validateScheduleInput } from '../../src/otter/scheduling'
+import { testMicroOtterCertificate, testMicroOtterKey } from '../fixtures/microOtterCertificates'
 
 const encryptionKey = 'a'.repeat(64)
 
@@ -149,9 +151,16 @@ describe('Otter security and scheduling boundaries', () => {
       fields.flatMap((field) => [
         ...('name' in field ? [field.name] : []),
         ...('fields' in field ? fieldNames(field.fields) : []),
+        ...('tabs' in field ? field.tabs.flatMap((tab) => fieldNames(tab.fields)) : []),
       ])
     const managed = ['output', 'serverUrl', 'apiKey']
-    const encrypted = ['snmp', 'opcuaCredentials', 'opcuaUsername', 'opcuaPassword']
+    const encrypted = [
+      'snmp',
+      'opcuaCredentials',
+      'opcuaUsername',
+      'opcuaPassword',
+      'microOtterCredentials',
+    ]
     expect(
       options.filter(
         (option) =>
@@ -279,6 +288,88 @@ describe('Otter security and scheduling boundaries', () => {
     expect(() => validateOtterConfiguration({ targets: ['192.0.2.1'], adsPorts: [65536] })).toThrow(
       /ADS AMS ports/i,
     )
+    const testCaPem = `${testMicroOtterCertificate}\n${testMicroOtterCertificate}`
+    const testFingerprint = 'a'.repeat(64)
+    expect(
+      validateOtterConfiguration({
+        targets: ['192.0.2.1'],
+        microOtter: true,
+        microOtterPort: 7984,
+        microOtterAuthMode: 'mtls_pq',
+        microOtterTargets: ['192.0.2.10/31'],
+        microOtterTimeoutSeconds: 15,
+        microOtterCaPem: testCaPem,
+        microOtterPinnedFingerprints: {
+          '192.0.2.10': testFingerprint,
+          '*': Array.from({ length: 32 }, () => 'ab').join(':'),
+        },
+      }),
+    ).toMatchObject({
+      microOtter: true,
+      microOtterPort: 7984,
+      microOtterAuthMode: 'mtls_pq',
+      microOtterTimeoutSeconds: 15,
+    })
+    expect(() =>
+      validateOtterConfiguration({ targets: ['192.0.2.1'], microOtter: 'true' }),
+    ).toThrow(/boolean/i)
+    expect(validateOtterConfiguration({ targets: ['192.0.2.1'], microOtter: true })).toMatchObject({
+      targets: ['192.0.2.1'],
+      microOtter: true,
+    })
+    expect(() => validateOtterConfiguration({ targets: ['192.0.2.1'], microOtterPort: 0 })).toThrow(
+      /port/i,
+    )
+    expect(
+      validateOtterConfiguration({
+        targets: ['192.0.2.1'],
+        microOtter: true,
+        microOtterAuthMode: 'auto',
+      }),
+    ).toMatchObject({
+      targets: ['192.0.2.1'],
+      microOtter: true,
+      microOtterAuthMode: 'auto',
+    })
+    expect(() =>
+      validateOtterConfiguration({ targets: ['192.0.2.1'], microOtterAuthMode: 'bearer' }),
+    ).toThrow(/authentication mode/i)
+    expect(() =>
+      validateOtterConfiguration({ targets: ['192.0.2.1'], microOtterTargets: ['bad-ip'] }),
+    ).toThrow(/IPv4/i)
+    expect(() =>
+      validateOtterConfiguration({ targets: ['192.0.2.1'], microOtterTimeoutSeconds: 121 }),
+    ).toThrow(/timeout/i)
+    expect(() =>
+      validateOtterConfiguration({ targets: ['192.0.2.1'], microOtterCaPem: 'not-a-pem' }),
+    ).toThrow(/PEM/i)
+    for (const invalidBundle of [
+      `${testCaPem}${testMicroOtterKey()}`,
+      `${testCaPem}trailing text`,
+      `${testCaPem}-----BEGIN CERTIFICATE-----\nMIIBTEST\n-----END CERTIFICATE-----`,
+    ]) {
+      expect(() =>
+        validateOtterConfiguration({ targets: ['192.0.2.1'], microOtterCaPem: invalidBundle }),
+      ).toThrow(/only valid PEM certificate blocks/)
+      expect(() => validateInternalMicroOtterConfig({ clientCaPem: invalidBundle })).toThrow(
+        /only valid PEM certificate blocks/,
+      )
+    }
+    expect(validateInternalMicroOtterConfig({ clientCaPem: testCaPem })).toEqual({
+      clientCaPem: testCaPem,
+    })
+    expect(() =>
+      validateOtterConfiguration({
+        targets: ['192.0.2.1'],
+        microOtterPinnedFingerprints: { 'not-an-ip': testFingerprint },
+      }),
+    ).toThrow(/fingerprint/i)
+    expect(() =>
+      validateOtterConfiguration({
+        targets: ['192.0.2.1'],
+        microOtterPinnedFingerprints: { '192.0.2.10': 'short' },
+      }),
+    ).toThrow(/fingerprint/i)
   })
 
   it('accepts only the supported bounded credential shapes', () => {
@@ -307,6 +398,57 @@ describe('Otter security and scheduling boundaries', () => {
     expect(() => validateOtterCredentials({ snmp: [{ privacyProtocol: 'aes128' }] })).toThrow(
       /invalid/i,
     )
+    const testCertPem = testMicroOtterCertificate
+    const testKeyPem = testMicroOtterKey()
+    expect(
+      validateOtterCredentials({
+        microOtterCredentials: [
+          { authMode: 'password', username: 'otter', password: 'pw-secret' },
+          { authMode: 'mtls_pq', clientCertPem: testCertPem, clientKeyPem: testKeyPem },
+        ],
+      }),
+    ).toHaveProperty('microOtterCredentials')
+    expect(() =>
+      validateOtterCredentials({
+        microOtterCredentials: {
+          authMode: 'mtls_pq',
+          clientCertPem: testCertPem,
+          clientKeyPem: testMicroOtterKey('cd'),
+        },
+      }),
+    ).toThrow(/matching unencrypted PKCS#8 private key/)
+    expect(() =>
+      validateOtterCredentials({
+        microOtterCredentials: { authMode: 'password', username: 'bad:user', password: 'secret' },
+      }),
+    ).toThrow(/Micro-Otter/i)
+    expect(() =>
+      validateOtterCredentials({
+        microOtterCredentials: { authMode: 'password', username: 'otter' },
+      }),
+    ).toThrow(/Micro-Otter/i)
+    expect(() =>
+      validateOtterCredentials({
+        microOtterCredentials: { authMode: 'mtls_pq', clientCertPem: testCertPem },
+      }),
+    ).toThrow(/Micro-Otter/i)
+    expect(() =>
+      validateOtterCredentials({
+        microOtterCredentials: {
+          authMode: 'mtls_pq',
+          clientCertPem: 'not-cert',
+          clientKeyPem: testKeyPem,
+        },
+      }),
+    ).toThrow(/Micro-Otter/i)
+    expect(() =>
+      validateOtterCredentials({
+        microOtterCredentials: Array.from({ length: 9 }, () => ({
+          authMode: 'password',
+          password: 'secret',
+        })),
+      }),
+    ).toThrow(/Micro-Otter/i)
     expect(
       validateOtterCredentials({
         snmp: [
@@ -345,6 +487,35 @@ describe('Otter security and scheduling boundaries', () => {
       community: { after: '[REDACTED]' },
       encryptedCredentials: { after: '[REDACTED]' },
       snmpAuthPassword: { after: '[REDACTED]' },
+    })
+  })
+
+  it('redacts nested session and token fields even when their names are allowed in scan evidence', () => {
+    const snapshot = (name: string) => ({
+      raw: {
+        observations: [
+          {
+            name,
+            sessionResponseHex: `${name}-session`,
+            userTokenPolicies: [{ value: `${name}-policy` }],
+            userTokenTypes: [`${name}-token`],
+          },
+        ],
+      },
+    })
+    const redacted = (name: string) => ({
+      observations: [
+        {
+          name,
+          sessionResponseHex: '[REDACTED]',
+          userTokenPolicies: '[REDACTED]',
+          userTokenTypes: '[REDACTED]',
+        },
+      ],
+    })
+
+    expect(getAuditChanges(snapshot('previous'), snapshot('current'))).toEqual({
+      raw: { before: redacted('previous'), after: redacted('current') },
     })
   })
 

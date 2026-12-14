@@ -14,6 +14,7 @@ import * as migration_20261207_120000_pending_vulnerability_review_counts from '
 import * as migration_20261210_120000_otter_passive_defaults from './20261210_120000_otter_passive_defaults'
 import * as migration_20261211_120000_otter_modbus_defaults from './20261211_120000_otter_modbus_defaults'
 import * as migration_20261211_150000_otter_self_report_defaults from './20261211_150000_otter_self_report_defaults'
+import * as migration_20261212_120000_otter_micro_otter_defaults from './20261212_120000_otter_micro_otter_defaults'
 
 export const migrations = [
   {
@@ -95,5 +96,10 @@ export const migrations = [
     up: migration_20261211_150000_otter_self_report_defaults.up,
     down: migration_20261211_150000_otter_self_report_defaults.down,
     name: '20261211_150000_otter_self_report_defaults',
+  },
+  {
+    up: migration_20261212_120000_otter_micro_otter_defaults.up,
+    down: migration_20261212_120000_otter_micro_otter_defaults.down,
+    name: '20261212_120000_otter_micro_otter_defaults',
   },
 ]

@@ -228,7 +228,7 @@ The scanner-source fallback is low quality. User-entered import overrides are hu
   key owners, never client-supplied identities. Never expose scanner credentials or generic
   configuration/import writes. Generate a key only after its record is saved.
 - Otter enrollment tokens are single-use, short-lived digests; machine credentials are hashed,
-  expiring, and revocable. SNMP/OPC UA credentials are encrypted with
+  expiring, and revocable. SNMP, OPC UA, and Micro-Otter credentials are encrypted with
   `OTSERVER_OTTER_ENCRYPTION_KEY` and must never be returned to ordinary profile reads or logged.
 - Otter enrollment and polling inventory reports include the computer name and at most 32 adapters,
   each with technical/friendly names, description, MAC, and at most 16 IPv4/IPv6 addresses. Validate
@@ -248,14 +248,35 @@ The scanner-source fallback is low quality. User-entered import overrides are hu
   require scanner version 0.20.0 or newer when it is `true`.
   `selfReport` enables host self-reporting as a high-quality `self-report` observation and protocol
   type; it defaults to `false`, is omitted from run snapshots when `false`, and requires the
-  `self-report-v1` scanner capability when `true`. Keep SMBIOS/DMI serials descriptive only (never
-  auto-mint `asset-identifiers` keys from them) and keep `networkAdapterVendor` separate from
-  hardware `vendor`.
+  `self-report-v1` or `self-report-v2` scanner capability when `true`. `self-report-v2` embeds a
+  validated `micro-otter.inventory` v1 document at `raw.microOtterInventory`; legacy
+  `self-report-v1` imports without `raw.microOtterInventory` remain valid.
+  `microOtter` enables read-only Micro-Otter host inventory queries over PQ-TLS 1.3 as high-quality
+  `micro-otter` observations and protocol type; it defaults to `false`, requires the
+  `micro-otter-v1` scanner capability when `true`, accepts optional `microOtterCaPem` or
+  `microOtterPinnedFingerprints` to tighten PQ-TLS server trust (otherwise accepting valid
+  ML-DSA-65 server certificates), requires stored encrypted `microOtterCredentials` for `password`
+  mode and for `mtls_pq` mode unless the scanner advertises `micro-otter-client-cert-v1` (in which
+  case the scanner generates and uses its own local ML-DSA-65 Client CA and client certificate,
+  never transmitting private keys), and strips `microOtter*` fields and `microOtterCredentials`
+  from run snapshots when `false`. Keep SMBIOS/DMI serials descriptive only
+  (never auto-mint `asset-identifiers` keys from them) and keep `networkAdapterVendor` separate
+  from hardware `vendor`.
+  The scanner's embedded inventory listener is separate from scan queries. Scanners with
+  `internal-micro-otter-lease-v1` receive one-hour policy leases on polls and run heartbeats
+  and report applied revision, expiry, and freshness. A failed refresh or expired lease marks
+  the last successfully applied policy stale. An explicit disable stops the listener.
+  Otter scan size limits come from `otserver-otter/contracts/scan-size-limits.json`: a 500 MiB scan
+  and 8 MiB compact JSON per host inventory. Check the BSON size and nesting of individual
+  inventory evidence before storage. Store unresolved host inventory as site-scoped
+  `asset-observations` without an asset, and keep their references on the import so retention
+  and BSON limits do not remove evidence.
   Add a versioned migration when introducing a discovery protocol or probe. Backfill only unset
   options to disabled on existing configurations so an upgrade does not expand discovery scope.
   Preserve explicit choices and existing run snapshots. The `20261121_150000_otter_protocol_defaults`
   migration disables unset IO-Link and CDP options, `20261211_120000_otter_modbus_defaults` disables
-  unset Modbus TCP options, and `20261211_150000_otter_self_report_defaults` sets unset `selfReport`
+  unset Modbus TCP options, `20261211_150000_otter_self_report_defaults` sets unset `selfReport`
+  options to `false`, and `20261212_120000_otter_micro_otter_defaults` sets unset `microOtter`
   options to `false`; back up and run `pnpm migrate` before resuming managed scans. Older scanners
   must meet the existing minimum version or capability for any gated option used.
   Manual configuration runs require a Yes/No authorization confirmation. Schedules derive their

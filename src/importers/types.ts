@@ -22,6 +22,7 @@ export type ImportedAsset = {
   softwareVersion?: string
   versionComponent?: string
   description?: string
+  endpointProtection?: string
   gatewayAddress?: string
   hostname?: string
   hypervisor?: string
@@ -64,6 +65,7 @@ export const importedProtocols = [
   'https',
   'iec61850',
   'lldp',
+  'micro-otter',
   'modbus-tcp',
   'netbios',
   'niagara-fox',
