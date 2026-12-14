@@ -23,8 +23,17 @@ API and that scanner's own imports. They are not Payload user credentials.
    targets, protocol options, and any human import overrides. The scanner must report its selected
    interface and adapter inventory to OTserver. **Include scanner host (self-report)**
    (`configuration.selfReport`) is disabled by default; enabling it requires a scanner advertising
-   the `self-report-v1` capability and records the scanner host's own operating system, hardware,
-   and network adapter details as a high-quality `self-report` observation and protocol type.
+   `self-report-v1` or `self-report-v2` and records the scanner host's own operating system,
+   hardware, and network adapter details as a high-quality `self-report` observation and protocol
+   type (`self-report-v2` embeds the full Micro-Otter `inventory-v1` document including installed
+   software and security posture). **Query Micro-Otter agents** (`configuration.microOtter`) is
+   also disabled by default; enabling it requires a scanner advertising `micro-otter-v1`. Optional
+   `configuration.microOtterCaPem` or `configuration.microOtterPinnedFingerprints` tighten server
+   verification; when omitted, Otter uses mandatory PQ-TLS 1.3 with any valid ML-DSA-65 server
+   certificate. Store Micro-Otter HTTP Basic passwords or custom ML-DSA-65 mutual PQ-TLS client
+   certificates/keys in the write-only **Credentials** section, or let a scanner advertising
+   `micro-otter-client-cert-v1` generate its own ML-DSA-65 client CA and client certificate locally
+   from the management interface.
 4. Start a manual run from the configuration or create a schedule that references it. Manual runs
    require an explicit authorization confirmation. Scans and imports remain separate: a queued scan
    import can still be processing after Otter finishes the run.
@@ -41,23 +50,95 @@ the machine credential (`Authorization: Otter <token>`); human routes require th
 capability (plus same-origin browser checks on writes). The passive-status payload contract below
 remains authoritative for that endpoint.
 
-| Method and path                                                                                      | Principal                                   | Purpose                                                                            |
-| ---------------------------------------------------------------------------------------------------- | ------------------------------------------- | ---------------------------------------------------------------------------------- |
-| `POST /api/otter/v1/enroll`                                                                          | Enrollment token (body, single-use, 15 min) | Exchange token + scanner report for a 365-day machine credential                   |
-| `POST /api/otter/v1/poll`                                                                            | Scanner                                     | Heartbeat + report; returns one run, update, cancellation, passive policy, or idle |
-| `POST /api/otter/v1/passive-status`                                                                  | Scanner                                     | Passive batch report / final acknowledgement                                       |
-| `POST /api/otter/v1/credentials/rotate`                                                              | Scanner                                     | Replace own machine credential                                                     |
-| `POST /api/otter/v1/runs/{id}/start`                                                                 | Scanner (run owner, lease)                  | Mark assigned run running (30-min lease)                                           |
-| `POST /api/otter/v1/runs/{id}/heartbeat`                                                             | Scanner (run owner, lease)                  | Renew lease, report progress                                                       |
-| `POST /api/otter/v1/runs/{id}/finish`                                                                | Scanner (run owner, lease)                  | Report terminal run outcome                                                        |
-| `GET /api/otter/v1/updates/{id}/binary`                                                              | Scanner (own update)                        | Download the assigned signed release                                               |
-| `POST /api/otter/v1/updates/{id}/status`                                                             | Scanner (own update)                        | Report verify/install/failure progress                                             |
-| `POST /api/asset-imports`, `GET /api/asset-imports/{id}`, `POST /api/asset-imports/{id}/retry`       | Scanner (own site) or user                  | Upload and track managed import results                                            |
-| `GET /api/otter/v1/overview`                                                                         | Human                                       | Management UI aggregation                                                          |
-| `GET /api/otter/v1/updates/releases`, `POST /api/otter/v1/updates`                                   | Human                                       | List releases, queue scanner updates                                               |
-| `POST /api/otter/v1/scanners`, `GET /api/otter/v1/scanners/{id}`, `POST …/revoke`, `POST …/reenroll` | Human                                       | Scanner enrollment management                                                      |
-| `GET/POST /api/otter/v1/profiles/{id}/credentials`                                                   | Human                                       | Redacted credential state; encrypted SNMP/OPC UA credential writes                 |
-| `POST /api/otter/v1/runs`, `POST /api/otter/v1/runs/{id}/cancel`                                     | Human                                       | Queue manual runs; cancel (no current client calls cancel)                         |
+| Method and path                                                                                      | Principal                                   | Purpose                                                                                       |
+| ---------------------------------------------------------------------------------------------------- | ------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| `POST /api/otter/v1/enroll`                                                                          | Enrollment token (body, single-use, 15 min) | Exchange token + scanner report for a 365-day machine credential                              |
+| `POST /api/otter/v1/poll`                                                                            | Scanner                                     | Heartbeat + report; returns one run, update, cancellation, passive policy, or idle            |
+| `POST /api/otter/v1/passive-status`                                                                  | Scanner                                     | Passive batch report / final acknowledgement                                                  |
+| `POST /api/otter/v1/credentials/rotate`                                                              | Scanner                                     | Replace own machine credential                                                                |
+| `POST /api/otter/v1/runs/{id}/start`                                                                 | Scanner (run owner, lease)                  | Mark assigned run running (30-min lease)                                                      |
+| `POST /api/otter/v1/runs/{id}/heartbeat`                                                             | Scanner (run owner, lease)                  | Renew lease, report progress                                                                  |
+| `POST /api/otter/v1/runs/{id}/finish`                                                                | Scanner (run owner, lease)                  | Report terminal run outcome                                                                   |
+| `GET /api/otter/v1/updates/{id}/binary`                                                              | Scanner (own update)                        | Download the assigned signed release                                                          |
+| `POST /api/otter/v1/updates/{id}/status`                                                             | Scanner (own update)                        | Report verify/install/failure progress                                                        |
+| `POST /api/asset-imports`, `GET /api/asset-imports/{id}`, `POST /api/asset-imports/{id}/retry`       | Scanner (own site) or user                  | Upload and track managed import results                                                       |
+| `GET /api/otter/v1/overview`                                                                         | Human                                       | Management UI aggregation                                                                     |
+| `GET /api/otter/v1/updates/releases`, `POST /api/otter/v1/updates`                                   | Human                                       | List releases, queue scanner updates                                                          |
+| `POST /api/otter/v1/scanners`, `GET /api/otter/v1/scanners/{id}`, `POST …/revoke`, `POST …/reenroll` | Human                                       | Scanner enrollment management                                                                 |
+| `GET/POST /api/otter/v1/profiles/{id}/credentials`                                                   | Human                                       | Redacted credential state; encrypted SNMP, OPC UA, and Micro-Otter credential writes          |
+| `GET/POST /api/otter/v1/scanners/{id}/internal-micro-otter-credentials`                              | Human                                       | Redacted state and write-only encrypted password for the scanner's embedded Micro-Otter agent |
+| `POST /api/otter/v1/scanners/{id}/micro-otter-client-cert`                                           | Human                                       | Request scanner-local generation or regeneration of ML-DSA-65 mTLS client/CA certificates     |
+| `POST /api/otter/v1/runs`, `POST /api/otter/v1/runs/{id}/cancel`                                     | Human                                       | Queue manual runs; cancel (no current client calls cancel)                                    |
+
+## Micro-Otter host inventory
+
+Otter scanners advertising `micro-otter-v1` can query read-only
+[OTserver Micro-Otter](https://github.com/OTserverOtter/OTserver-micro-otter) endpoint inventory
+agents (`HTTPS GET /api/v1/all`, default TCP `7984`) over mandatory post-quantum TLS 1.3
+(`X25519MLKEM768` + `ML-DSA-65`), and scanners advertising `self-report-v2` emit the same
+canonical `micro-otter.inventory` v1 schema for the scanner host itself.
+
+- **Capability gating and defaults**: `configuration.microOtter` defaults to `false`. An upgrade
+  migration (`20261212_120000_otter_micro_otter_defaults`) sets unset `configuration.microOtter`
+  values on existing configurations to `false`. When disabled, all `microOtter*` configuration
+  fields and `microOtterCredentials` are omitted from run snapshots so older scanners continue
+  running unchanged.
+- **PQ-TLS server verification**: Enabling `configuration.microOtter` uses mandatory PQ-TLS 1.3
+  (`X25519MLKEM768` + `ML-DSA-65`). Optional `configuration.microOtterCaPem` (ML-DSA-65 CA bundle)
+  or `configuration.microOtterPinnedFingerprints` (IPv4 or `"*"` mapped to a 64-hex SHA-256 leaf
+  fingerprint) tighten server trust; when omitted, Otter accepts any valid, in-window ML-DSA-65
+  server certificate (`trustMode: "unpinned"`).
+- **Scanner-generated mTLS client certificates**: Scanners advertising
+  `micro-otter-client-cert-v1` can generate their own ML-DSA-65 Client CA and client leaf
+  certificate locally on request (`POST /api/otter/v1/scanners/{id}/micro-otter-client-cert`,
+  automatically triggered when saving an `mtls_pq` profile for a scanner with no certificates yet,
+  and auto-initialized before `mtls_pq` runs if no explicit client credentials are stored). Private
+  keys never leave the scanner; the public Client CA PEM and client certificate PEM are reported
+  back and exposed in the management UI for deployment to Micro-Otter agents.
+- **Endpoint security metadata**: `GET /` advertises `Micro-Otter-Encryption: pq-tls-1.3` and
+  `Micro-Otter-Auth-Mode: none`, `password`, or `mtls_pq`. Otter reads the headers only over
+  verified PQ-TLS and sends no Basic credentials on this request. A server using mTLS still
+  requires a valid client certificate to serve `GET /`. An advertised mode must match an explicit
+  configuration. Older agents that omit both headers still work with the configured auth mode
+  and the same TLS checks. For legacy targets with mixed credentials, select the target's mode
+  explicitly; without a selection Otter uses the first configured mode and retries only within it.
+- **Authentication and encrypted credentials**: Select `configuration.microOtterAuthMode` (`none`,
+  `password`, or `mtls_pq`). Password and `mtls_pq` modes require matching write-only entries in
+  `microOtterCredentials` via `POST /api/otter/v1/profiles/{id}/credentials` (encrypted with
+  `OTSERVER_OTTER_ENCRYPTION_KEY`, never returned to profile reads or audit logs). A new run
+  snapshots only the credentials for its selected mode, or none for `none`. Changing the mode
+  leaves the stored credentials available for future runs. The default password username is
+  `otter` for new standalone and embedded agents and for Otter queries with no username supplied.
+  Existing configured usernames are retained; enter the existing username when querying an agent
+  set up with a different value.
+- **Target scope and limits**: Optional `configuration.microOtterTargets` restricts queries to
+  specific IPv4 addresses or CIDR ranges (otherwise scan targets are used). Optional
+  `configuration.microOtterPort` (`1..65535`, default `7984`) and
+  `configuration.microOtterTimeoutSeconds` (`1..120`, default `10`) tune transport behavior.
+- **Contract enforcement and display**: Observations arrive as high-quality `micro-otter` (or
+  `self-report`) observations carrying `raw.microOtterInventory` conforming to
+  `otserver-otter/micro-otter/contracts/inventory-v1.schema.json`. Legacy `self-report-v1`
+  imports without `raw.microOtterInventory` remain valid. SMBIOS/DMI serials stay descriptive only.
+  Recorded host inventory (software packages, hardware, OS, and security posture) appears on the
+  asset's **Host inventory**, **Hardware**, and **Security** tabs.
+- **Internal Micro-Otter configuration**:
+  - **Self-report collector (`configuration.selfReportConfig`)**: Configured under **Protocol
+    Configuration → Self-report (Internal Micro-Otter collector)** to toggle collected inventory
+    sections (`identity`, `hardware`, `os`, `network`, `software`, `security`) and optional
+    dot-path `excludeFields`.
+  - **Embedded PQ-TLS agent (`otter-scanners.internalMicroOtter`)**: The `internalMicroOtter`
+    policy configures the embedded server's port, listen addresses, allowed CIDR networks,
+    authentication, inventory sections, and `excludeFields`. Scanners advertising
+    `internal-micro-otter-lease-v1` receive an `internalMicroOtterLease` (`revision`, `expiresAt`)
+    on polls and run heartbeats. The lease lasts one hour and can be renewed without resending the
+    policy once the scanner reports the applied revision. Expiry or a failed refresh marks the
+    policy stale while the embedded listener continues with its last applied configuration. An
+    explicit disable stops it. Older `internal-micro-otter-v1` scanners receive policies on idle
+    polls only. Passwords are stored encrypted via
+    `POST /api/otter/v1/scanners/{id}/internal-micro-otter-credentials` and never returned to human
+    reads. Clearing the password disables password-mode listeners and removes the managed password
+    file on the scanner. Scanner records show the reported lease, runtime state, and ML-DSA-65
+    certificate fingerprint.
 
 ## Passive discovery between scans
 

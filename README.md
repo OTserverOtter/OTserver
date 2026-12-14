@@ -123,6 +123,7 @@ site scope, Otter Config, change management, and administrator-only release acce
 | Users | OTserver or HTTPS reverse proxy | TCP 443 to the proxy, then TCP 3000 to OTserver; direct TCP 3000 only on a trusted network | Web UI and API |
 | OTserver and workers | MongoDB | TCP 27017 on a private network only | Application data and jobs |
 | Otter scanners | HTTPS `OTSERVER_PUBLIC_URL` (`/api/otter/v1/*`, including `/api/otter/v1/updates/{id}/binary`, and `/api/asset-imports*`) | Outbound TCP 443; no inbound scanner rule | Enrollment, scans, uploads, and managed updates |
+| Otter scanners | Micro-Otter host agents (`HTTPS GET /api/v1/all`, default TCP 7984) | Outbound TCP 7984 (or configured port) from Otter to approved hosts | Post-quantum TLS 1.3 Micro-Otter host inventory queries |
 | OTserver and maintenance worker | CISA KEV: `https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json`<br>NVD: `https://nvd.nist.gov/feeds/json/cve/2.0/nvdcve-2.0-YYYY.json.gz` and `https://nvd.nist.gov/feeds/json/cve/2.0/nvdcve-2.0-YYYY.meta` | DNS UDP/TCP 53 and outbound TCP 443, when online sync is enabled | CISA KEV and NVD catalogs |
 | OTserver and maintenance worker | CERT@VDE: `https://aggregator.certvde.com/.well-known/csaf-aggregator/aggregator.json`<br>CSAF provider directory: `https://hub.isidaten.com/csaf-quellen.json`<br>CISA CSAF OT/IT indexes: `https://raw.githubusercontent.com/cisagov/CSAF/develop/csaf_files/OT/white/cisa-csaf-ot-feed-tlp-white.json` and `https://raw.githubusercontent.com/cisagov/CSAF/develop/csaf_files/IT/white/cisa-csaf-it-feed-tlp-white.json`<br>ICS Advisory: `https://raw.githubusercontent.com/icsadvprj/ICS-Advisory-Project/main/ICS-CERT_ADV/CISA_ICS_ADV_Master.csv`<br>Also allow provider metadata, ROLIE feeds, directory indexes, changes files, and advisory URLs referenced by the CSAF aggregators and administrator-configured custom CSAF sources; hosts can vary. | DNS UDP/TCP 53 and outbound TCP 443, when online sync is enabled | CSAF and ICS Advisory catalogs |
 | OTserver and maintenance worker; admin browser for manual downloads | `https://api.github.com/repos/OTserverOtter/OTserver-otter/releases/latest`; `https://github.com/OTserverOtter/OTserver-otter/releases`; downloads may redirect to `release-assets.githubusercontent.com` or `objects.githubusercontent.com` | DNS UDP/TCP 53 and outbound TCP 443, when release imports or manual downloads are used | Otter release imports and manual downloads |
@@ -164,7 +165,10 @@ produced with `-oX`.
 
 [OTserver Otter](https://github.com/OTserverOtter/OTserver-otter) is the companion discovery tool for
 Windows and Linux. It uses read-only industrial protocol requests to collect device identities,
-network interfaces, and topology. Only scan networks you own or are authorized to assess.
+network interfaces, and topology, and can query
+[OTserver Micro-Otter](https://github.com/OTserverOtter/OTserver-micro-otter) endpoint inventory
+agents over post-quantum TLS 1.3 (`HTTPS /api/v1/all`) as well as emit the same host inventory
+format for its own scanner self-report. Only scan networks you own or are authorized to assess.
 
 Download it from the [Otter releases page](https://github.com/OTserverOtter/OTserver-otter/releases),
 run discovery, and import the resulting JSON into OTserver. You can also enroll scanners in
@@ -186,6 +190,7 @@ requires Otter 0.17.0 or newer.
 Local development requires Node.js 22.23.5 or newer in the 22.x series, pnpm 10, and a MongoDB 8 replica set:
 
 ```bash
+git submodule update --init --recursive
 cp .env.example .env
 # Set DATABASE_URL and replace OTSERVER_SECRET with a long random value.
 pnpm install

@@ -5,6 +5,11 @@ import type { ReactNode } from 'react'
 import CopyButton from '@/components/AssetView/CopyButton'
 import ManualAssetTags, { type ManualTagOption } from '@/components/AssetView/ManualAssetTags'
 import CatalogReference from '@/components/AssetView/CatalogReference'
+import HostInventory, {
+  HostHardwareSummary,
+  HostSecuritySummary,
+  hostSectionFreshness,
+} from '@/components/AssetView/HostInventory'
 import { assetListURL } from '@/components/assetListURL'
 import { activeCatalog } from '@/metadata/runtime'
 import AssetVulnerabilityReviewActions from '@/components/AssetVulnerabilityReviewActions'
@@ -34,6 +39,7 @@ const tabs = [
   { id: 'network', label: 'Network' },
   { id: 'ports', label: 'Ports and interfaces' },
   { id: 'hardware', label: 'Hardware' },
+  { id: 'host', label: 'Host inventory' },
   { id: 'connected', label: 'Connected information' },
   { id: 'security', label: 'Security' },
   { id: 'discovery', label: 'Discovery' },
@@ -447,6 +453,7 @@ const AssetView = async (props: DocumentViewServerProps) => {
     resolvedVulnerabilities,
     endpointCount,
     portObservations,
+    hostInventory,
     loadedSite,
     loadedAssetClass,
     historyScopeTruncated,
@@ -602,6 +609,13 @@ const AssetView = async (props: DocumentViewServerProps) => {
         key={id}
       >
         {label}
+        {id === 'host' && hostInventory?.inventory.software?.length ? (
+          <span
+            aria-label={`${hostInventory.inventory.software.length} installed software packages`}
+          >
+            {hostInventory.inventory.software.length} apps
+          </span>
+        ) : null}
         {id === 'security' && pendingCount ? (
           <span aria-label={`${pendingCount} matches need review`}>{pendingCount} to review</span>
         ) : null}
@@ -1072,6 +1086,14 @@ const AssetView = async (props: DocumentViewServerProps) => {
           { label: 'Version component', value: asset.versionComponent },
         ]}
       />
+      {hostInventory?.inventory.hardware ? (
+        <HostHardwareSummary
+          freshness={hostSectionFreshness(hostInventory, 'hardware')}
+          hardware={hostInventory.inventory.hardware}
+          observedAt={hostInventory.observedAt}
+          source={hostInventory.source}
+        />
+      ) : null}
       {props.initPageResult.req.user ? (
         <DeviceIdentity
           asset={asset}
@@ -1341,6 +1363,16 @@ const AssetView = async (props: DocumentViewServerProps) => {
           Dismissed and resolved findings are excluded from these counts.
         </p>
       </section>
+      {hostInventory?.inventory.security ? (
+        <HostSecuritySummary
+          freshness={hostSectionFreshness(hostInventory, 'security')}
+          hardwareFreshness={hostSectionFreshness(hostInventory, 'hardware')}
+          hardwareTpm={hostInventory.inventory.hardware?.tpm}
+          observedAt={hostInventory.observedAt}
+          security={hostInventory.inventory.security}
+          source={hostInventory.source}
+        />
+      ) : null}
       <Section
         details={[
           {
@@ -1487,6 +1519,8 @@ const AssetView = async (props: DocumentViewServerProps) => {
       ports
     ) : selectedTab === 'hardware' ? (
       hardware
+    ) : selectedTab === 'host' ? (
+      <HostInventory snapshot={hostInventory} />
     ) : selectedTab === 'connected' ? (
       <CatalogReference asset={asset} snapshot={metadataSnapshot} />
     ) : selectedTab === 'security' ? (

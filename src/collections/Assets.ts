@@ -867,6 +867,7 @@ export const Assets: CollectionConfig = {
         { label: 'HTTPS', value: 'https' },
         { label: 'IEC 61850', value: 'iec61850' },
         { label: 'LLDP', value: 'lldp' },
+        { label: 'Micro-Otter', value: 'micro-otter' },
         { label: 'Modbus TCP', value: 'modbus-tcp' },
         { label: 'NetBIOS', value: 'netbios' },
         { label: 'Niagara Fox', value: 'niagara-fox' },

@@ -16,10 +16,13 @@ import { default as default_b89ebf1ec64a9aa26b93ff0e94d505b5 } from '@/component
 import { default as default_8712540e86c8ec1b8842171d5455844e } from '@/components/ImportStatus'
 import { default as default_269ec8e6f70d6b068e7aa5ffa27b8110 } from '@/components/ImportInstructions'
 import { default as default_fc33955082dea31f4b0ec6d0cb077a17 } from '@/components/OtterScannerActions'
+import { default as default_cb5cb21b2c69e8f31646df3e8813d31a } from '@/components/OtterInternalMicroOtterPasswordField'
+import { default as default_2cccd3b6e299faedde118f3be43019d4 } from '@/components/OtterMicroOtterClientCertField'
 import { default as default_c1520f8119081daafc04e2023c3ef070 } from '@/components/OtterEnrollment'
 import { default as default_57e1d02951085b75686de79503992134 } from '@/components/OtterScannerListView'
 import { default as default_d2eff891bab6ced06a1d8428d5433c5a } from '@/components/OtterReleaseActions'
 import { default as default_1cf71388346ca687235889e34b2c8889 } from '@/components/OtterInterfaceField'
+import { default as default_e023e10400ae6694d14823409797e2d0 } from '@/components/OtterMicroOtterNotice'
 import { default as default_75fff05379f2361cc5722c257b69b4b9 } from '@/components/OtterManagedSettingsField'
 import { default as default_d5e71aff688bb616206a98b246bfeca0 } from '@/components/OtterCredentialsField'
 import { default as default_53c4313c6188db5f3959fbb0619f45a8 } from '@/components/DeviceCatalogTables'
@@ -63,10 +66,14 @@ export const importMap = {
   '@/components/ImportStatus#default': default_8712540e86c8ec1b8842171d5455844e,
   '@/components/ImportInstructions#default': default_269ec8e6f70d6b068e7aa5ffa27b8110,
   '@/components/OtterScannerActions#default': default_fc33955082dea31f4b0ec6d0cb077a17,
+  '@/components/OtterInternalMicroOtterPasswordField#default':
+    default_cb5cb21b2c69e8f31646df3e8813d31a,
+  '@/components/OtterMicroOtterClientCertField#default': default_2cccd3b6e299faedde118f3be43019d4,
   '@/components/OtterEnrollment#default': default_c1520f8119081daafc04e2023c3ef070,
   '@/components/OtterScannerListView#default': default_57e1d02951085b75686de79503992134,
   '@/components/OtterReleaseActions#default': default_d2eff891bab6ced06a1d8428d5433c5a,
   '@/components/OtterInterfaceField#default': default_1cf71388346ca687235889e34b2c8889,
+  '@/components/OtterMicroOtterNotice#default': default_e023e10400ae6694d14823409797e2d0,
   '@/components/OtterManagedSettingsField#default': default_75fff05379f2361cc5722c257b69b4b9,
   '@/components/OtterCredentialsField#default': default_d5e71aff688bb616206a98b246bfeca0,
   '@/components/DeviceCatalogTables#default': default_53c4313c6188db5f3959fbb0619f45a8,

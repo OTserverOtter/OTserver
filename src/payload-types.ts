@@ -616,6 +616,7 @@ export interface Asset {
         | 'https'
         | 'iec61850'
         | 'lldp'
+        | 'micro-otter'
         | 'modbus-tcp'
         | 'netbios'
         | 'niagara-fox'
@@ -748,6 +749,7 @@ export interface VirtualSystem {
         | 'https'
         | 'iec61850'
         | 'lldp'
+        | 'micro-otter'
         | 'modbus-tcp'
         | 'netbios'
         | 'niagara-fox'
@@ -1235,6 +1237,54 @@ export interface OtterScanner {
     | number
     | boolean
     | null;
+  /**
+   * Configure Otter’s embedded PQ-TLS 1.3 Micro-Otter inventory server. Requires a scanner advertising the internal-micro-otter-v1 capability.
+   */
+  internalMicroOtter?: {
+    enabled?: boolean | null;
+    port?: number | null;
+    /**
+     * IPv4 or IPv6 addresses to bind (default 0.0.0.0).
+     */
+    listenAddresses?: string[] | null;
+    /**
+     * CIDR ranges allowed to connect to the embedded Micro-Otter server.
+     */
+    allowedNetworks?: string[] | null;
+    authMode?: ('password' | 'mtls_pq' | 'none') | null;
+    username?: string | null;
+    clientCaPem?: string | null;
+    sections?: {
+      identity?: boolean | null;
+      hardware?: boolean | null;
+      os?: boolean | null;
+      network?: boolean | null;
+      software?: boolean | null;
+      security?: boolean | null;
+    };
+    /**
+     * Optional dot-delimited inventory paths to redact from responses.
+     */
+    excludeFields?: string[] | null;
+  };
+  internalMicroOtterPasswordConfigured?: boolean | null;
+  internalMicroOtterEncryptedPassword?: string | null;
+  internalMicroOtterStatus?: ('disabled' | 'running' | 'error') | null;
+  internalMicroOtterFingerprint?: string | null;
+  internalMicroOtterError?: string | null;
+  internalMicroOtterPolicyRevision?: string | null;
+  internalMicroOtterPolicyExpiresAt?: string | null;
+  internalMicroOtterPolicyStale?: boolean | null;
+  microOtterClientCertStatus?: ('uninitialized' | 'pending' | 'ready' | 'error') | null;
+  microOtterClientCaPem?: string | null;
+  microOtterClientCertPem?: string | null;
+  microOtterClientCaFingerprint?: string | null;
+  microOtterClientCertFingerprint?: string | null;
+  microOtterClientCertExpiresAt?: string | null;
+  microOtterClientCertError?: string | null;
+  microOtterClientCertRequestId?: string | null;
+  microOtterClientCertRequestAction?: ('ensure' | 'regenerate') | null;
+  microOtterClientCertFulfilledRequestId?: string | null;
   updatedAt: string;
   createdAt: string;
 }
@@ -1293,7 +1343,7 @@ export interface OtterRun {
   createdAt: string;
 }
 /**
- * Central Otter settings. SNMP and OPC UA credentials are encrypted and write-only.
+ * Central Otter settings. SNMP, OPC UA, and Micro-Otter credentials are encrypted and write-only.
  *
  * This interface was referenced by `Config`'s JSON-Schema
  * via the `definition` "otter-profiles".
@@ -1341,7 +1391,6 @@ export interface OtterProfile {
      * Skips EPM discovery and PNIO record reads while keeping DCP enabled.
      */
     disablePnEpm?: boolean | null;
-    allowDcpSource?: boolean | null;
     noS7?: boolean | null;
     noEnip?: boolean | null;
     noIoLink?: boolean | null;
@@ -1350,6 +1399,10 @@ export interface OtterProfile {
     noFox?: boolean | null;
     noDnp3?: boolean | null;
     noIec61850?: boolean | null;
+    /**
+     * Disables safe read-only Modbus TCP FC 0x2B/0x0E and FC 0x11 device identification on TCP/502.
+     */
+    noModbusTcp?: boolean | null;
     noNetbios?: boolean | null;
     noSmb?: boolean | null;
     noRpc?: boolean | null;
@@ -1359,14 +1412,15 @@ export interface OtterProfile {
     noSnmp?: boolean | null;
     noLldp?: boolean | null;
     noCdp?: boolean | null;
+    allowDcpSource?: boolean | null;
     /**
-     * Disables safe read-only Modbus TCP FC 0x2B/0x0E and FC 0x11 device identification on TCP/502.
-     */
-    noModbusTcp?: boolean | null;
-    /**
-     * Report the local scanner host’s own operating system, hardware, and network adapter details as a high-quality self-report observation. Requires a scanner supporting self-report-v1.
+     * Report the local scanner host’s own operating system, hardware, software, security posture, and network details as a high-quality self-report observation. Requires a scanner supporting self-report-v1 or self-report-v2.
      */
     selfReport?: boolean | null;
+    /**
+     * Query OTserver Micro-Otter host inventory agents over PQ-TLS 1.3 (HTTPS GET /api/v1/all). Requires a scanner advertising the micro-otter-v1 capability and a CA certificate or pinned SHA-256 fingerprint.
+     */
+    microOtter?: boolean | null;
     /**
      * Optional six-octet AMS NetID. Leave empty to derive it from the selected adapter.
      */
@@ -1391,6 +1445,55 @@ export interface OtterProfile {
      * OPC UA ports to probe. Leave empty to use Otter defaults: 4840, 4841, and 48400.
      */
     opcuaPorts?: number[] | null;
+    /**
+     * Choose which inventory sections Otter’s embedded Micro-Otter collector gathers when Self-report is activated.
+     */
+    selfReportConfig?: {
+      sections?: {
+        identity?: boolean | null;
+        hardware?: boolean | null;
+        os?: boolean | null;
+        network?: boolean | null;
+        software?: boolean | null;
+        security?: boolean | null;
+      };
+      /**
+       * Optional dot-delimited inventory paths to redact from self-report output.
+       */
+      excludeFields?: string[] | null;
+    };
+    /**
+     * TCP port for Micro-Otter HTTPS queries (default 7984).
+     */
+    microOtterPort?: number | null;
+    /**
+     * Authentication mode required by target Micro-Otter agents. Store passwords or custom mTLS credentials below, or let a capable scanner generate its own ML-DSA-65 client certificate.
+     */
+    microOtterAuthMode?: ('none' | 'password' | 'mtls_pq') | null;
+    /**
+     * Optional IPv4 addresses or CIDR ranges to query for Micro-Otter. Leave empty to query the scan targets above.
+     */
+    microOtterTargets?: string[] | null;
+    /**
+     * Per-host HTTPS request timeout in seconds, from 1 to 120 (default 10).
+     */
+    microOtterTimeoutSeconds?: number | null;
+    /**
+     * Optional PEM-encoded ML-DSA-65 CA bundle used to tighten Micro-Otter agent certificate verification. Leave empty to accept any valid ML-DSA-65 server certificate over PQ-TLS 1.3.
+     */
+    microOtterCaPem?: string | null;
+    /**
+     * Optional map of IPv4 addresses (or "*" as a fallback) to 64-character hex SHA-256 leaf certificate fingerprints (colons optional).
+     */
+    microOtterPinnedFingerprints?:
+      | {
+          [k: string]: unknown;
+        }
+      | unknown[]
+      | string
+      | number
+      | boolean
+      | null;
   };
   /**
    * Optional human-quality overrides, applied to every imported asset. Saved with each run.
@@ -1599,7 +1702,7 @@ export interface User {
 export interface AssetObservation {
   id: string;
   site: string | Site;
-  asset: string | Asset;
+  asset?: (string | null) | Asset;
   import: string | AssetImport;
   source: string;
   endpoint?: (string | null) | NetworkEndpoint;
@@ -1642,6 +1745,15 @@ export interface AssetObservation {
     | boolean
     | null;
   raw?:
+    | {
+        [k: string]: unknown;
+      }
+    | unknown[]
+    | string
+    | number
+    | boolean
+    | null;
+  unresolvedContext?:
     | {
         [k: string]: unknown;
       }
@@ -2848,6 +2960,46 @@ export interface OtterScannersSelect<T extends boolean = true> {
   passiveBatchReceivedAt?: T;
   passiveAppliedAt?: T;
   passiveUnresolved?: T;
+  internalMicroOtter?:
+    | T
+    | {
+        enabled?: T;
+        port?: T;
+        listenAddresses?: T;
+        allowedNetworks?: T;
+        authMode?: T;
+        username?: T;
+        clientCaPem?: T;
+        sections?:
+          | T
+          | {
+              identity?: T;
+              hardware?: T;
+              os?: T;
+              network?: T;
+              software?: T;
+              security?: T;
+            };
+        excludeFields?: T;
+      };
+  internalMicroOtterPasswordConfigured?: T;
+  internalMicroOtterEncryptedPassword?: T;
+  internalMicroOtterStatus?: T;
+  internalMicroOtterFingerprint?: T;
+  internalMicroOtterError?: T;
+  internalMicroOtterPolicyRevision?: T;
+  internalMicroOtterPolicyExpiresAt?: T;
+  internalMicroOtterPolicyStale?: T;
+  microOtterClientCertStatus?: T;
+  microOtterClientCaPem?: T;
+  microOtterClientCertPem?: T;
+  microOtterClientCaFingerprint?: T;
+  microOtterClientCertFingerprint?: T;
+  microOtterClientCertExpiresAt?: T;
+  microOtterClientCertError?: T;
+  microOtterClientCertRequestId?: T;
+  microOtterClientCertRequestAction?: T;
+  microOtterClientCertFulfilledRequestId?: T;
   updatedAt?: T;
   createdAt?: T;
 }
@@ -2913,7 +3065,6 @@ export interface OtterProfilesSelect<T extends boolean = true> {
         noArp?: T;
         noProfinet?: T;
         disablePnEpm?: T;
-        allowDcpSource?: T;
         noS7?: T;
         noEnip?: T;
         noIoLink?: T;
@@ -2922,6 +3073,7 @@ export interface OtterProfilesSelect<T extends boolean = true> {
         noFox?: T;
         noDnp3?: T;
         noIec61850?: T;
+        noModbusTcp?: T;
         noNetbios?: T;
         noSmb?: T;
         noRpc?: T;
@@ -2931,12 +3083,34 @@ export interface OtterProfilesSelect<T extends boolean = true> {
         noSnmp?: T;
         noLldp?: T;
         noCdp?: T;
-        noModbusTcp?: T;
+        allowDcpSource?: T;
         selfReport?: T;
+        microOtter?: T;
         adsSourceNetId?: T;
         adsTargetNetIds?: T;
         adsPorts?: T;
         opcuaPorts?: T;
+        selfReportConfig?:
+          | T
+          | {
+              sections?:
+                | T
+                | {
+                    identity?: T;
+                    hardware?: T;
+                    os?: T;
+                    network?: T;
+                    software?: T;
+                    security?: T;
+                  };
+              excludeFields?: T;
+            };
+        microOtterPort?: T;
+        microOtterAuthMode?: T;
+        microOtterTargets?: T;
+        microOtterTimeoutSeconds?: T;
+        microOtterCaPem?: T;
+        microOtterPinnedFingerprints?: T;
       };
   assetOverrides?:
     | T
@@ -3084,6 +3258,7 @@ export interface AssetObservationsSelect<T extends boolean = true> {
   interfaces?: T;
   ports?: T;
   raw?: T;
+  unresolvedContext?: T;
   warnings?: T;
   updatedAt?: T;
   createdAt?: T;

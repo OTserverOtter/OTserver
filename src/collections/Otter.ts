@@ -1,17 +1,21 @@
 import {
   APIError,
   type Access,
+  type CollectionAfterChangeHook,
   type CollectionBeforeChangeHook,
   type CollectionBeforeOperationHook,
   type CollectionBeforeDeleteHook,
   type CollectionConfig,
   type CollectionBeforeValidateHook,
 } from 'payload'
+import crypto from 'node:crypto'
 import path from 'node:path'
 import { getAuthorization, relationshipID } from '../access/authorization'
 import {
   encryptOtterCredentials,
+  requireCustomSelfReportCapability,
   requireOtterConfigAccess,
+  validateInternalMicroOtterConfig,
   validateOtterConfiguration,
 } from '../otter/security'
 import { validateScheduleInput } from '../otter/scheduling'
@@ -105,12 +109,36 @@ const validateScannerSettings: CollectionBeforeChangeHook = async ({
   if (!req.user || req.context.otterScannerUpdate) return data
   if (Object.hasOwn(data, 'profile') || Object.hasOwn(data, 'network'))
     throw new APIError('Scan settings must be changed in Otter configurations.', 400)
+  if (Object.hasOwn(data, 'internalMicroOtter') && data.internalMicroOtter !== undefined) {
+    const raw =
+      data.internalMicroOtter &&
+      typeof data.internalMicroOtter === 'object' &&
+      !Array.isArray(data.internalMicroOtter)
+        ? { ...(data.internalMicroOtter as Record<string, unknown>) }
+        : data.internalMicroOtter
+    if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+      if (raw.clientCaPem === null || raw.clientCaPem === '') delete raw.clientCaPem
+      for (const key of [
+        'port',
+        'listenAddresses',
+        'allowedNetworks',
+        'authMode',
+        'username',
+        'sections',
+        'excludeFields',
+      ]) {
+        if (raw[key] === null || raw[key] === undefined) delete raw[key]
+      }
+    }
+    data.internalMicroOtter = validateInternalMicroOtterConfig(raw)
+  }
   return data
 }
 
 const scheduleProfile = async (
   data: Record<string, unknown>,
   req: Parameters<CollectionBeforeChangeHook>[0]['req'],
+  checkSelfReport = false,
 ) => {
   const profileID = relationshipID(data.profile)
   if (!profileID) throw new APIError('Select an Otter configuration.', 400)
@@ -135,6 +163,8 @@ const scheduleProfile = async (
   })
   if (String(relationshipID(scanner.site)) !== String(siteID))
     throw new APIError('Scanner and configuration must belong to the same site.', 400)
+  if (checkSelfReport && profile.configuration)
+    requireCustomSelfReportCapability(profile.configuration, scanner.capabilities)
   return { site: siteID, scanner: scannerID }
 }
 
@@ -206,15 +236,37 @@ const validateProfile: CollectionBeforeChangeHook = async ({
     configuration && typeof configuration === 'object' && !Array.isArray(configuration)
       ? { ...configuration }
       : configuration
-  if (normalizedConfiguration && typeof normalizedConfiguration === 'object')
-    for (const key of ['interface', 'sourceMac'])
+  if (normalizedConfiguration && typeof normalizedConfiguration === 'object') {
+    for (const key of ['interface', 'sourceMac', 'microOtterCaPem'])
       if (
         normalizedConfiguration[key] === null ||
         normalizedConfiguration[key] === undefined ||
         normalizedConfiguration[key] === ''
       )
         delete normalizedConfiguration[key]
+    for (const key of [
+      'microOtterPort',
+      'microOtterAuthMode',
+      'microOtterTargets',
+      'microOtterTimeoutSeconds',
+      'microOtterPinnedFingerprints',
+      'selfReportConfig',
+    ])
+      if (normalizedConfiguration[key] === null || normalizedConfiguration[key] === undefined)
+        delete normalizedConfiguration[key]
+    if (
+      normalizedConfiguration.selfReportConfig &&
+      typeof normalizedConfiguration.selfReportConfig === 'object' &&
+      !Array.isArray(normalizedConfiguration.selfReportConfig)
+    ) {
+      const sr = { ...(normalizedConfiguration.selfReportConfig as Record<string, unknown>) }
+      if (sr.excludeFields === null || sr.excludeFields === undefined) delete sr.excludeFields
+      if (sr.sections === null || sr.sections === undefined) delete sr.sections
+      normalizedConfiguration.selfReportConfig = sr
+    }
+  }
   data.configuration = validateOtterConfiguration(normalizedConfiguration)
+  requireCustomSelfReportCapability(data.configuration, scanner.capabilities)
   // After the initial default, credentials change only through the write-only endpoint.
   const previous =
     operation === 'update' && originalDoc?.id
@@ -242,7 +294,7 @@ const validateSchedule: CollectionBeforeChangeHook = async ({
 }) => {
   if (req.context.otterSchedulerUpdate) return data
   const merged = { ...originalDoc, ...data } as Record<string, unknown>
-  const scope = await scheduleProfile(merged, req)
+  const scope = await scheduleProfile(merged, req, Boolean(merged.enabled))
   Object.assign(data, scope)
   Object.assign(merged, scope)
   if (operation === 'create' || merged.enabled) await assertSiteAllowsImports(scope.site, req)
@@ -270,6 +322,49 @@ const validateSchedule: CollectionBeforeChangeHook = async ({
   })
   data.lastRunAt = operation === 'create' ? null : originalDoc?.lastRunAt
   return data
+}
+
+const ensureScannerMicroOtterClientCert: CollectionAfterChangeHook = async ({ doc, req }) => {
+  if (req.context.otterCredentialWrite) return doc
+  const config =
+    doc?.configuration && typeof doc.configuration === 'object' && !Array.isArray(doc.configuration)
+      ? (doc.configuration as Record<string, unknown>)
+      : null
+  if (config?.microOtter !== true || config.microOtterAuthMode !== 'mtls_pq') return doc
+  const scannerID = relationshipID(doc.scanner)
+  if (!scannerID) return doc
+  const scanner = await req.payload
+    .findByID({
+      collection: 'otter-scanners',
+      depth: 0,
+      id: String(scannerID),
+      overrideAccess: true,
+      req,
+    })
+    .catch(() => null)
+  if (!scanner) return doc
+  const capabilities = Array.isArray(scanner.capabilities) ? scanner.capabilities : []
+  if (!capabilities.includes('micro-otter-client-cert-v1')) return doc
+  const alreadyReady = scanner.microOtterClientCertStatus === 'ready'
+  const pending = Boolean(
+    scanner.microOtterClientCertRequestId &&
+    scanner.microOtterClientCertRequestId !== scanner.microOtterClientCertFulfilledRequestId,
+  )
+  if (alreadyReady || pending) return doc
+  await req.payload.update({
+    collection: 'otter-scanners',
+    context: { otterScannerUpdate: true },
+    id: scanner.id,
+    overrideAccess: true,
+    req,
+    data: {
+      microOtterClientCertRequestId: crypto.randomUUID(),
+      microOtterClientCertRequestAction: 'ensure',
+      microOtterClientCertStatus: 'pending',
+      microOtterClientCertError: null,
+    },
+  })
+  return doc
 }
 
 const preventDeletingScheduledOtterProfile: CollectionBeforeDeleteHook = async ({ id, req }) => {
@@ -476,6 +571,254 @@ export const OtterScanners: CollectionConfig = {
         readOnly: true,
       },
     },
+    {
+      name: 'internalMicroOtter',
+      type: 'group',
+      label: 'Internal Micro-Otter agent',
+      admin: {
+        description:
+          'Configure Otter’s embedded PQ-TLS 1.3 Micro-Otter inventory server. Requires a scanner advertising the internal-micro-otter-v1 capability.',
+      },
+      fields: [
+        {
+          name: 'enabled',
+          type: 'checkbox',
+          defaultValue: false,
+          label: 'Enable internal Micro-Otter PQ-TLS agent',
+        },
+        {
+          name: 'port',
+          type: 'number',
+          defaultValue: 7984,
+          min: 1,
+          max: 65535,
+          label: 'Listen port',
+        },
+        {
+          name: 'listenAddresses',
+          type: 'text',
+          hasMany: true,
+          defaultValue: ['0.0.0.0'],
+          maxRows: 16,
+          label: 'Listen addresses',
+          admin: {
+            description: 'IPv4 or IPv6 addresses to bind (default 0.0.0.0).',
+          },
+        },
+        {
+          name: 'allowedNetworks',
+          type: 'text',
+          hasMany: true,
+          defaultValue: ['127.0.0.0/8'],
+          maxRows: 64,
+          label: 'Allowed client networks (CIDR)',
+          admin: {
+            description: 'CIDR ranges allowed to connect to the embedded Micro-Otter server.',
+          },
+        },
+        {
+          name: 'authMode',
+          type: 'select',
+          defaultValue: 'password',
+          label: 'Authentication mode',
+          options: [
+            { label: 'Password (HTTP Basic over PQ-TLS, recommended)', value: 'password' },
+            { label: 'Mutual PQ-TLS (ML-DSA-65 client certificate)', value: 'mtls_pq' },
+            { label: 'None (Low Security — not recommended)', value: 'none' },
+          ],
+        },
+        {
+          name: 'username',
+          type: 'text',
+          defaultValue: 'otter',
+          maxLength: 128,
+          label: 'Username (for password mode)',
+        },
+        {
+          name: 'clientCaPem',
+          type: 'textarea',
+          maxLength: 65_536,
+          label: 'Client CA certificate (PEM, for Mutual PQ-TLS)',
+        },
+        {
+          name: 'sections',
+          type: 'group',
+          label: 'Collected inventory sections',
+          fields: [
+            { name: 'identity', type: 'checkbox', defaultValue: true, label: 'Identity' },
+            { name: 'hardware', type: 'checkbox', defaultValue: true, label: 'Hardware' },
+            { name: 'os', type: 'checkbox', defaultValue: true, label: 'Operating system' },
+            { name: 'network', type: 'checkbox', defaultValue: true, label: 'Network' },
+            { name: 'software', type: 'checkbox', defaultValue: true, label: 'Software' },
+            { name: 'security', type: 'checkbox', defaultValue: true, label: 'Security posture' },
+          ],
+        },
+        {
+          name: 'excludeFields',
+          type: 'text',
+          hasMany: true,
+          maxRows: 128,
+          label: 'Exclude fields (dot-paths)',
+          admin: {
+            description: 'Optional dot-delimited inventory paths to redact from responses.',
+          },
+        },
+      ],
+    },
+    {
+      name: 'internalMicroOtterPasswordField',
+      type: 'ui',
+      admin: { components: { Field: '@/components/OtterInternalMicroOtterPasswordField' } },
+    },
+    {
+      name: 'internalMicroOtterPasswordConfigured',
+      type: 'checkbox',
+      label: 'Internal Micro-Otter password configured',
+      defaultValue: false,
+      access: serverReadOnly,
+      admin: { readOnly: true },
+    },
+    {
+      name: 'internalMicroOtterEncryptedPassword',
+      type: 'text',
+      maxLength: 16_384,
+      access: internal,
+      admin: { hidden: true },
+    },
+    {
+      name: 'internalMicroOtterStatus',
+      type: 'select',
+      label: 'Internal Micro-Otter status',
+      access: serverReadOnly,
+      admin: { readOnly: true },
+      options: [
+        { label: 'Disabled', value: 'disabled' },
+        { label: 'Running', value: 'running' },
+        { label: 'Error', value: 'error' },
+      ],
+    },
+    {
+      name: 'internalMicroOtterFingerprint',
+      type: 'text',
+      label: 'Internal Micro-Otter certificate SHA-256',
+      access: serverReadOnly,
+      admin: { readOnly: true },
+    },
+    {
+      name: 'internalMicroOtterError',
+      type: 'text',
+      label: 'Internal Micro-Otter status message',
+      access: serverReadOnly,
+      admin: { readOnly: true },
+    },
+    {
+      name: 'internalMicroOtterPolicyRevision',
+      type: 'text',
+      label: 'Applied internal Micro-Otter policy revision',
+      access: serverReadOnly,
+      admin: { readOnly: true },
+    },
+    {
+      name: 'internalMicroOtterPolicyExpiresAt',
+      type: 'date',
+      label: 'Internal Micro-Otter policy lease expires at',
+      access: serverReadOnly,
+      admin: { readOnly: true, date: { pickerAppearance: 'dayAndTime' } },
+    },
+    {
+      name: 'internalMicroOtterPolicyStale',
+      type: 'checkbox',
+      label: 'Scanner reported stale internal Micro-Otter policy',
+      access: serverReadOnly,
+      admin: { readOnly: true },
+    },
+    {
+      name: 'microOtterClientCertField',
+      type: 'ui',
+      admin: { components: { Field: '@/components/OtterMicroOtterClientCertField' } },
+    },
+    {
+      name: 'microOtterClientCertStatus',
+      type: 'select',
+      label: 'Micro-Otter mTLS client certificate status',
+      defaultValue: 'uninitialized',
+      access: serverReadOnly,
+      admin: { readOnly: true },
+      options: [
+        { label: 'Not initialized', value: 'uninitialized' },
+        { label: 'Pending generation', value: 'pending' },
+        { label: 'Ready', value: 'ready' },
+        { label: 'Error', value: 'error' },
+      ],
+    },
+    {
+      name: 'microOtterClientCaPem',
+      type: 'textarea',
+      maxLength: 65_536,
+      label: 'Micro-Otter client CA certificate (PEM)',
+      access: serverReadOnly,
+      admin: { readOnly: true, hidden: true },
+    },
+    {
+      name: 'microOtterClientCertPem',
+      type: 'textarea',
+      maxLength: 65_536,
+      label: 'Micro-Otter client certificate (PEM)',
+      access: serverReadOnly,
+      admin: { readOnly: true, hidden: true },
+    },
+    {
+      name: 'microOtterClientCaFingerprint',
+      type: 'text',
+      label: 'Micro-Otter client CA SHA-256',
+      access: serverReadOnly,
+      admin: { readOnly: true },
+    },
+    {
+      name: 'microOtterClientCertFingerprint',
+      type: 'text',
+      label: 'Micro-Otter client certificate SHA-256',
+      access: serverReadOnly,
+      admin: { readOnly: true },
+    },
+    {
+      name: 'microOtterClientCertExpiresAt',
+      type: 'date',
+      label: 'Micro-Otter client certificate expires at',
+      access: serverReadOnly,
+      admin: { readOnly: true, date: { pickerAppearance: 'dayAndTime' } },
+    },
+    {
+      name: 'microOtterClientCertError',
+      type: 'text',
+      label: 'Micro-Otter client certificate error',
+      access: serverReadOnly,
+      admin: { readOnly: true },
+    },
+    {
+      name: 'microOtterClientCertRequestId',
+      type: 'text',
+      maxLength: 128,
+      access: internal,
+      admin: { hidden: true },
+    },
+    {
+      name: 'microOtterClientCertRequestAction',
+      type: 'select',
+      access: internal,
+      admin: { hidden: true },
+      options: [
+        { label: 'Ensure', value: 'ensure' },
+        { label: 'Regenerate', value: 'regenerate' },
+      ],
+    },
+    {
+      name: 'microOtterClientCertFulfilledRequestId',
+      type: 'text',
+      maxLength: 128,
+      access: internal,
+      admin: { hidden: true },
+    },
   ],
   indexes: [{ fields: ['site', 'enabled'] }],
   hooks: {
@@ -618,7 +961,7 @@ export const OtterProfiles: CollectionConfig = {
   admin: {
     defaultColumns: ['name', 'scanner', 'site', 'credentialsConfigured', 'updatedAt'],
     description:
-      'Central Otter settings. SNMP and OPC UA credentials are encrypted and write-only.',
+      'Central Otter settings. SNMP, OPC UA, and Micro-Otter credentials are encrypted and write-only.',
     group: 'Otter',
     useAsTitle: 'name',
   },
@@ -656,209 +999,489 @@ export const OtterProfiles: CollectionConfig = {
       },
       fields: [
         {
-          name: 'targets',
-          type: 'text',
-          hasMany: true,
-          maxRows: 1024,
-          minRows: 1,
-          required: true,
-          admin: {
-            description: 'IPv4 addresses or CIDR ranges; maximum 65,536 addresses per scan.',
-          },
-        },
-        {
-          name: 'interface',
-          type: 'text',
-          admin: {
-            components: { Field: '@/components/OtterInterfaceField' },
-            description:
-              'Select a reported adapter or enter its technical name. The scanner requires an explicit choice when multiple adapters are available.',
-          },
-        },
-        {
-          name: 'sourceMac',
-          label: 'Source MAC address',
-          type: 'text',
-          admin: {
-            description:
-              'Optional expected sender MAC. Otter refreshes and uses the selected adapter’s actual MAC at scan start.',
-          },
-        },
-        {
-          name: 'passiveEnabled',
-          type: 'checkbox',
-          defaultValue: true,
-          label: 'Passive discovery',
-          admin: {
-            description:
-              'Permit idle passive capture between managed scans when this configuration is the scanner’s active passive policy.',
-          },
-        },
-        {
-          name: 'reportMinutes',
-          type: 'number',
-          defaultValue: 60,
-          min: 1,
-          max: 1440,
-          label: 'Report interval (minutes)',
-          admin: {
-            description: 'Minutes between passive status reports while idle, from 1 to 1,440.',
-          },
-        },
-        {
-          name: 'passiveIdle',
-          type: 'checkbox',
-          label: 'Designate for passive capture',
-          admin: {
-            description:
-              'Resolve this configuration for idle passive capture when several passive-enabled configurations share the scanner and site.',
-          },
-        },
-        {
-          type: 'collapsible',
-          label: 'Discovery and protocols',
-          admin: { initCollapsed: true },
-          fields: [
+          type: 'tabs',
+          tabs: [
             {
-              name: 'noProtocols',
-              type: 'checkbox',
-              defaultValue: false,
-              label: 'Disable native IP protocols',
-              admin: {
-                description:
-                  'Disables S7, EtherNet/IP, Modbus TCP, BACnet, FINS, Fox, DNP3, IEC 61850, NetBIOS, SMB, RPC, and OPC UA. ARP, PROFINET, SNMP, LLDP, and CDP are controlled separately.',
-              },
+              label: 'General',
+              description: 'Scan targets, capture interface, and idle passive discovery.',
+              fields: [
+                {
+                  name: 'targets',
+                  type: 'text',
+                  hasMany: true,
+                  maxRows: 1024,
+                  minRows: 1,
+                  required: true,
+                  admin: {
+                    description:
+                      'IPv4 addresses or CIDR ranges; maximum 65,536 addresses per scan.',
+                  },
+                },
+                {
+                  name: 'interface',
+                  type: 'text',
+                  admin: {
+                    components: { Field: '@/components/OtterInterfaceField' },
+                    description:
+                      'Select a reported adapter or enter its technical name. The scanner requires an explicit choice when multiple adapters are available.',
+                  },
+                },
+                {
+                  name: 'sourceMac',
+                  label: 'Source MAC address',
+                  type: 'text',
+                  admin: {
+                    description:
+                      'Optional expected sender MAC. Otter refreshes and uses the selected adapter’s actual MAC at scan start.',
+                  },
+                },
+                {
+                  name: 'passiveEnabled',
+                  type: 'checkbox',
+                  defaultValue: true,
+                  label: 'Passive discovery',
+                  admin: {
+                    description:
+                      'Permit idle passive capture between managed scans when this configuration is the scanner’s active passive policy.',
+                  },
+                },
+                {
+                  name: 'reportMinutes',
+                  type: 'number',
+                  defaultValue: 60,
+                  min: 1,
+                  max: 1440,
+                  label: 'Report interval (minutes)',
+                  admin: {
+                    description:
+                      'Minutes between passive status reports while idle, from 1 to 1,440.',
+                  },
+                },
+                {
+                  name: 'passiveIdle',
+                  type: 'checkbox',
+                  label: 'Designate for passive capture',
+                  admin: {
+                    description:
+                      'Resolve this configuration for idle passive capture when several passive-enabled configurations share the scanner and site.',
+                  },
+                },
+              ],
             },
             {
-              name: 'noArp',
-              type: 'checkbox',
-              defaultValue: false,
-              label: 'Disable ARP discovery',
+              label: 'Protocols & Features',
+              description:
+                'Disable default discovery protocols or activate optional scan features.',
+              fields: [
+                {
+                  type: 'collapsible',
+                  label: 'Disable protocols',
+                  admin: { initCollapsed: false },
+                  fields: [
+                    {
+                      name: 'noProtocols',
+                      type: 'checkbox',
+                      defaultValue: false,
+                      label: 'Disable native IP protocols',
+                      admin: {
+                        description:
+                          'Disables S7, EtherNet/IP, Modbus TCP, BACnet, FINS, Fox, DNP3, IEC 61850, NetBIOS, SMB, RPC, and OPC UA. ARP, PROFINET, SNMP, LLDP, and CDP are controlled separately.',
+                      },
+                    },
+                    {
+                      name: 'noArp',
+                      type: 'checkbox',
+                      defaultValue: false,
+                      label: 'Disable ARP discovery',
+                    },
+                    {
+                      name: 'noProfinet',
+                      type: 'checkbox',
+                      defaultValue: false,
+                      label: 'Disable PROFINET discovery',
+                    },
+                    {
+                      name: 'disablePnEpm',
+                      type: 'checkbox',
+                      defaultValue: false,
+                      label: 'Disable PROFINET PNIO record reads',
+                      admin: {
+                        description:
+                          'Skips EPM discovery and PNIO record reads while keeping DCP enabled.',
+                      },
+                    },
+                    {
+                      name: 'noS7',
+                      type: 'checkbox',
+                      defaultValue: false,
+                      label: 'Disable Siemens S7',
+                    },
+                    {
+                      name: 'noEnip',
+                      type: 'checkbox',
+                      defaultValue: false,
+                      label: 'Disable EtherNet/IP',
+                    },
+                    {
+                      name: 'noIoLink',
+                      type: 'checkbox',
+                      defaultValue: false,
+                      label: 'Disable IO-Link device discovery',
+                    },
+                    {
+                      name: 'noBacnet',
+                      type: 'checkbox',
+                      defaultValue: false,
+                      label: 'Disable BACnet',
+                    },
+                    {
+                      name: 'noFins',
+                      type: 'checkbox',
+                      defaultValue: false,
+                      label: 'Disable Omron FINS',
+                    },
+                    {
+                      name: 'noFox',
+                      type: 'checkbox',
+                      defaultValue: false,
+                      label: 'Disable Niagara Fox',
+                    },
+                    {
+                      name: 'noDnp3',
+                      type: 'checkbox',
+                      defaultValue: false,
+                      label: 'Disable DNP3',
+                    },
+                    {
+                      name: 'noIec61850',
+                      type: 'checkbox',
+                      defaultValue: false,
+                      label: 'Disable IEC 61850',
+                    },
+                    {
+                      name: 'noModbusTcp',
+                      type: 'checkbox',
+                      defaultValue: false,
+                      label: 'Disable Modbus TCP',
+                      admin: {
+                        description:
+                          'Disables safe read-only Modbus TCP FC 0x2B/0x0E and FC 0x11 device identification on TCP/502.',
+                      },
+                    },
+                    {
+                      name: 'noNetbios',
+                      type: 'checkbox',
+                      defaultValue: false,
+                      label: 'Disable NetBIOS',
+                    },
+                    {
+                      name: 'noSmb',
+                      type: 'checkbox',
+                      defaultValue: false,
+                      label: 'Disable SMB fingerprinting',
+                    },
+                    {
+                      name: 'noRpc',
+                      type: 'checkbox',
+                      defaultValue: false,
+                      label: 'Disable RPC fingerprinting',
+                    },
+                    {
+                      name: 'noHttp',
+                      type: 'checkbox',
+                      defaultValue: false,
+                      label: 'Disable HTTP/HTTPS',
+                    },
+                    {
+                      name: 'noAds',
+                      type: 'checkbox',
+                      defaultValue: false,
+                      label: 'Disable Beckhoff ADS',
+                    },
+                    {
+                      name: 'noOpcua',
+                      type: 'checkbox',
+                      defaultValue: false,
+                      label: 'Disable OPC UA',
+                    },
+                    {
+                      name: 'noSnmp',
+                      type: 'checkbox',
+                      defaultValue: false,
+                      label: 'Disable SNMP',
+                    },
+                    {
+                      name: 'noLldp',
+                      type: 'checkbox',
+                      defaultValue: false,
+                      label: 'Disable LLDP',
+                    },
+                    {
+                      name: 'noCdp',
+                      type: 'checkbox',
+                      defaultValue: false,
+                      label: 'Disable CDP',
+                    },
+                  ],
+                },
+                {
+                  type: 'collapsible',
+                  label: 'Activate features',
+                  admin: { initCollapsed: false },
+                  fields: [
+                    {
+                      name: 'allowDcpSource',
+                      type: 'checkbox',
+                      defaultValue: false,
+                      label: 'Use PROFINET DCP-reported addresses as scan sources',
+                    },
+                    {
+                      name: 'selfReport',
+                      type: 'checkbox',
+                      defaultValue: false,
+                      label: 'Include scanner host (self-report)',
+                      admin: {
+                        description:
+                          'Report the local scanner host’s own operating system, hardware, software, security posture, and network details as a high-quality self-report observation. Requires a scanner supporting self-report-v1 or self-report-v2.',
+                      },
+                    },
+                    {
+                      name: 'microOtter',
+                      type: 'checkbox',
+                      defaultValue: false,
+                      label: 'Query Micro-Otter agents',
+                      admin: {
+                        description:
+                          'Query OTserver Micro-Otter host inventory agents over PQ-TLS 1.3 (HTTPS GET /api/v1/all). Requires a scanner advertising the micro-otter-v1 capability and a CA certificate or pinned SHA-256 fingerprint.',
+                      },
+                    },
+                  ],
+                },
+              ],
             },
             {
-              name: 'noProfinet',
-              type: 'checkbox',
-              defaultValue: false,
-              label: 'Disable PROFINET discovery',
-            },
-            {
-              name: 'disablePnEpm',
-              type: 'checkbox',
-              defaultValue: false,
-              label: 'Disable PROFINET PNIO record reads',
-              admin: {
-                description: 'Skips EPM discovery and PNIO record reads while keeping DCP enabled.',
-              },
-            },
-            {
-              name: 'allowDcpSource',
-              type: 'checkbox',
-              defaultValue: false,
-              label: 'Use PROFINET DCP-reported addresses as scan sources',
-            },
-            { name: 'noS7', type: 'checkbox', defaultValue: false, label: 'Disable Siemens S7' },
-            { name: 'noEnip', type: 'checkbox', defaultValue: false, label: 'Disable EtherNet/IP' },
-            {
-              name: 'noIoLink',
-              type: 'checkbox',
-              defaultValue: false,
-              label: 'Disable IO-Link device discovery',
-            },
-            { name: 'noBacnet', type: 'checkbox', defaultValue: false, label: 'Disable BACnet' },
-            { name: 'noFins', type: 'checkbox', defaultValue: false, label: 'Disable Omron FINS' },
-            { name: 'noFox', type: 'checkbox', defaultValue: false, label: 'Disable Niagara Fox' },
-            { name: 'noDnp3', type: 'checkbox', defaultValue: false, label: 'Disable DNP3' },
-            {
-              name: 'noIec61850',
-              type: 'checkbox',
-              defaultValue: false,
-              label: 'Disable IEC 61850',
-            },
-            { name: 'noNetbios', type: 'checkbox', defaultValue: false, label: 'Disable NetBIOS' },
-            {
-              name: 'noSmb',
-              type: 'checkbox',
-              defaultValue: false,
-              label: 'Disable SMB fingerprinting',
-            },
-            {
-              name: 'noRpc',
-              type: 'checkbox',
-              defaultValue: false,
-              label: 'Disable RPC fingerprinting',
-            },
-            { name: 'noHttp', type: 'checkbox', defaultValue: false, label: 'Disable HTTP/HTTPS' },
-            { name: 'noAds', type: 'checkbox', defaultValue: false, label: 'Disable Beckhoff ADS' },
-            { name: 'noOpcua', type: 'checkbox', defaultValue: false, label: 'Disable OPC UA' },
-            { name: 'noSnmp', type: 'checkbox', defaultValue: false, label: 'Disable SNMP' },
-            { name: 'noLldp', type: 'checkbox', defaultValue: false, label: 'Disable LLDP' },
-            { name: 'noCdp', type: 'checkbox', defaultValue: false, label: 'Disable CDP' },
-            {
-              name: 'noModbusTcp',
-              type: 'checkbox',
-              defaultValue: false,
-              label: 'Disable Modbus TCP',
-              admin: {
-                description:
-                  'Disables safe read-only Modbus TCP FC 0x2B/0x0E and FC 0x11 device identification on TCP/502.',
-              },
-            },
-            {
-              name: 'selfReport',
-              type: 'checkbox',
-              defaultValue: false,
-              label: 'Include scanner host (self-report)',
-              admin: {
-                description:
-                  'Report the local scanner host’s own operating system, hardware, and network adapter details as a high-quality self-report observation. Requires a scanner supporting self-report-v1.',
-              },
-            },
-            {
-              name: 'adsSourceNetId',
-              label: 'ADS source NetID',
-              type: 'text',
-              admin: {
-                description:
-                  'Optional six-octet AMS NetID. Leave empty to derive it from the selected adapter.',
-              },
-            },
-            {
-              name: 'adsTargetNetIds',
-              label: 'ADS target NetIDs',
-              type: 'json',
-              defaultValue: {},
-              admin: {
-                description:
-                  'Map target IPv4 addresses to AMS NetIDs when UDP ServerInfo discovery is unavailable.',
-              },
-            },
-            {
-              name: 'adsPorts',
-              label: 'ADS AMS ports',
-              type: 'number',
-              hasMany: true,
-              defaultValue: [],
-              maxRows: 8,
-              min: 1,
-              max: 65535,
-              admin: {
-                description:
-                  'Logical AMS ports to query. Leave empty to use the Otter defaults; these are not TCP ports.',
-              },
-            },
-            {
-              name: 'opcuaPorts',
-              label: 'OPC UA ports',
-              type: 'number',
-              hasMany: true,
-              defaultValue: [],
-              maxRows: 64,
-              min: 1,
-              max: 65535,
-              admin: {
-                description:
-                  'OPC UA ports to probe. Leave empty to use Otter defaults: 4840, 4841, and 48400.',
-              },
+              label: 'Protocol Configuration',
+              description:
+                'Configure protocol-specific ports, NetIDs, self-report collector options, and Micro-Otter trust anchors.',
+              fields: [
+                {
+                  type: 'collapsible',
+                  label: 'Beckhoff ADS',
+                  admin: { initCollapsed: true },
+                  fields: [
+                    {
+                      name: 'adsSourceNetId',
+                      label: 'ADS source NetID',
+                      type: 'text',
+                      admin: {
+                        description:
+                          'Optional six-octet AMS NetID. Leave empty to derive it from the selected adapter.',
+                      },
+                    },
+                    {
+                      name: 'adsTargetNetIds',
+                      label: 'ADS target NetIDs',
+                      type: 'json',
+                      defaultValue: {},
+                      admin: {
+                        description:
+                          'Map target IPv4 addresses to AMS NetIDs when UDP ServerInfo discovery is unavailable.',
+                      },
+                    },
+                    {
+                      name: 'adsPorts',
+                      label: 'ADS AMS ports',
+                      type: 'number',
+                      hasMany: true,
+                      defaultValue: [],
+                      maxRows: 8,
+                      min: 1,
+                      max: 65535,
+                      admin: {
+                        description:
+                          'Logical AMS ports to query. Leave empty to use the Otter defaults; these are not TCP ports.',
+                      },
+                    },
+                  ],
+                },
+                {
+                  type: 'collapsible',
+                  label: 'OPC UA',
+                  admin: { initCollapsed: true },
+                  fields: [
+                    {
+                      name: 'opcuaPorts',
+                      label: 'OPC UA ports',
+                      type: 'number',
+                      hasMany: true,
+                      defaultValue: [],
+                      maxRows: 64,
+                      min: 1,
+                      max: 65535,
+                      admin: {
+                        description:
+                          'OPC UA ports to probe. Leave empty to use Otter defaults: 4840, 4841, and 48400.',
+                      },
+                    },
+                  ],
+                },
+                {
+                  type: 'collapsible',
+                  label: 'Self-report (Internal Micro-Otter collector)',
+                  admin: { initCollapsed: true },
+                  fields: [
+                    {
+                      name: 'selfReportConfig',
+                      type: 'group',
+                      label: 'Self-report collector settings',
+                      admin: {
+                        description:
+                          'Choose which inventory sections Otter’s embedded Micro-Otter collector gathers when Self-report is activated.',
+                      },
+                      fields: [
+                        {
+                          name: 'sections',
+                          type: 'group',
+                          label: 'Collected sections',
+                          fields: [
+                            {
+                              name: 'identity',
+                              type: 'checkbox',
+                              defaultValue: true,
+                              label: 'Identity',
+                            },
+                            {
+                              name: 'hardware',
+                              type: 'checkbox',
+                              defaultValue: true,
+                              label: 'Hardware',
+                            },
+                            {
+                              name: 'os',
+                              type: 'checkbox',
+                              defaultValue: true,
+                              label: 'Operating system',
+                            },
+                            {
+                              name: 'network',
+                              type: 'checkbox',
+                              defaultValue: true,
+                              label: 'Network',
+                            },
+                            {
+                              name: 'software',
+                              type: 'checkbox',
+                              defaultValue: true,
+                              label: 'Software',
+                            },
+                            {
+                              name: 'security',
+                              type: 'checkbox',
+                              defaultValue: true,
+                              label: 'Security posture',
+                            },
+                          ],
+                        },
+                        {
+                          name: 'excludeFields',
+                          type: 'text',
+                          hasMany: true,
+                          maxRows: 128,
+                          label: 'Exclude fields (dot-paths)',
+                          admin: {
+                            description:
+                              'Optional dot-delimited inventory paths to redact from self-report output.',
+                          },
+                        },
+                      ],
+                    },
+                  ],
+                },
+                {
+                  type: 'collapsible',
+                  label: 'Micro-Otter host inventory',
+                  admin: { initCollapsed: true },
+                  fields: [
+                    {
+                      name: 'microOtterCapabilityStatus',
+                      type: 'ui',
+                      admin: { components: { Field: '@/components/OtterMicroOtterNotice' } },
+                    },
+                    {
+                      name: 'microOtterPort',
+                      type: 'number',
+                      defaultValue: 7984,
+                      min: 1,
+                      max: 65535,
+                      label: 'Micro-Otter port',
+                      admin: {
+                        description: 'TCP port for Micro-Otter HTTPS queries (default 7984).',
+                      },
+                    },
+                    {
+                      name: 'microOtterAuthMode',
+                      type: 'select',
+                      defaultValue: 'none',
+                      label: 'Micro-Otter authentication mode',
+                      options: [
+                        { label: 'None (PQ-TLS server verification only)', value: 'none' },
+                        { label: 'Password (HTTP Basic over PQ-TLS)', value: 'password' },
+                        {
+                          label: 'Mutual PQ-TLS (ML-DSA-65 client certificate)',
+                          value: 'mtls_pq',
+                        },
+                      ],
+                      admin: {
+                        description:
+                          'Authentication mode required by target Micro-Otter agents. Store passwords or custom mTLS credentials below, or let a capable scanner generate its own ML-DSA-65 client certificate.',
+                      },
+                    },
+                    {
+                      name: 'microOtterTargets',
+                      type: 'text',
+                      hasMany: true,
+                      maxRows: 1024,
+                      label: 'Micro-Otter target scope',
+                      admin: {
+                        description:
+                          'Optional IPv4 addresses or CIDR ranges to query for Micro-Otter. Leave empty to query the scan targets above.',
+                      },
+                    },
+                    {
+                      name: 'microOtterTimeoutSeconds',
+                      type: 'number',
+                      defaultValue: 10,
+                      min: 1,
+                      max: 120,
+                      label: 'Micro-Otter timeout (seconds)',
+                      admin: {
+                        description:
+                          'Per-host HTTPS request timeout in seconds, from 1 to 120 (default 10).',
+                      },
+                    },
+                    {
+                      name: 'microOtterCaPem',
+                      type: 'textarea',
+                      maxLength: 65_536,
+                      label: 'Micro-Otter CA certificate (PEM)',
+                      admin: {
+                        description:
+                          'Optional PEM-encoded ML-DSA-65 CA bundle used to tighten Micro-Otter agent certificate verification. Leave empty to accept any valid ML-DSA-65 server certificate over PQ-TLS 1.3.',
+                      },
+                    },
+                    {
+                      name: 'microOtterPinnedFingerprints',
+                      type: 'json',
+                      defaultValue: {},
+                      label: 'Micro-Otter pinned SHA-256 fingerprints',
+                      admin: {
+                        description:
+                          'Optional map of IPv4 addresses (or "*" as a fallback) to 64-character hex SHA-256 leaf certificate fingerprints (colons optional).',
+                      },
+                    },
+                  ],
+                },
+              ],
             },
           ],
         },
@@ -916,13 +1539,14 @@ export const OtterProfiles: CollectionConfig = {
     {
       name: 'encryptedCredentials',
       type: 'text',
-      maxLength: 64_000,
+      maxLength: 524_288,
       access: internal,
       admin: { hidden: true },
     },
   ],
   hooks: {
     beforeChange: [validateProfile, sanitizeCustomFieldValues],
+    afterChange: [ensureScannerMicroOtterClientCert],
     beforeDelete: [preventDeletingScheduledOtterProfile],
   },
   indexes: [{ fields: ['scanner', 'site'] }],
