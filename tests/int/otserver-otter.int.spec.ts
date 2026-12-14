@@ -2472,6 +2472,49 @@ describe('OTserver Otter importer', () => {
     )
     expect(validateScanSchema(scanExport)).toBe(true)
 
+    // Discovery-only micro-otter observations (e.g. password authentication required) must not fail
+    // the import and must emit a usable warning explaining why inventory was not collected.
+    const passwordRequiredScan = structuredClone(scanExport)
+    ;(passwordRequiredScan.devices[0].observations as Record<string, unknown>[])[1] = {
+      source: 'micro-otter',
+      observedAt,
+      ipAddress: '192.0.2.80',
+      macAddress: primaryMAC,
+      fields: {
+        ipAddress: '192.0.2.80',
+        macAddress: primaryMAC,
+        lastSeen: observedAt,
+        networkAdapterVendor: 'Raspberry Pi Trading Ltd',
+        protocols: ['micro-otter'],
+        status: 'online',
+        summary: 'Micro-Otter agent v0.2.4 (password authentication required)',
+      },
+      raw: {
+        observationId: randomUUID(),
+        subject: { kind: 'device', macAddress: primaryMAC },
+        endpoint: 'https://192.0.2.80:7984/',
+        port: 7984,
+        authMode: 'password',
+        authenticated: false,
+        inventoryCollected: false,
+        trustMode: 'unpinned',
+        listeners: [{ address: '192.0.2.80', transport: 'tcp', port: 7984 }],
+      },
+      warnings: [],
+    }
+    const parsedPasswordRequired = parseOTserverOtter(JSON.stringify(passwordRequiredScan))
+    expect(parsedPasswordRequired.assets).toHaveLength(2)
+    expect(parsedPasswordRequired.warnings).toContain(
+      `Micro-Otter inventory was not collected for 192.0.2.80 (${primaryMAC}): Micro-Otter agent v0.2.4 (password authentication required). Configure Micro-Otter password credentials for this scan and re-scan to collect host inventory.`,
+    )
+    expect(
+      parsedPasswordRequired.assets
+        .find((asset) => asset.macAddress === primaryMAC)
+        ?.observations?.find((obs) => obs.source === 'micro-otter')?.warnings,
+    ).toContain(
+      `Micro-Otter inventory was not collected for 192.0.2.80 (${primaryMAC}): Micro-Otter agent v0.2.4 (password authentication required). Configure Micro-Otter password credentials for this scan and re-scan to collect host inventory.`,
+    )
+
     // Missing or malformed microOtterInventory must fail closed.
     const missingInventory = structuredClone(scanExport)
     delete (missingInventory.devices[0].observations[1].raw as Record<string, unknown>)

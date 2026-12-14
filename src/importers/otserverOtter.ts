@@ -247,6 +247,48 @@ const applyDescriptionFields = (
     addTextField(fields, mergeFields, field, item)
 }
 
+const microOtterDiscoveryFields = new Set([
+  'ipAddress',
+  'lastSeen',
+  'macAddress',
+  'networkAdapterVendor',
+  'protocols',
+  'status',
+])
+
+const isDiscoveryOnlyMicroOtter = (raw: Record<string, unknown>) =>
+  raw.inventoryCollected === false || raw.authenticated === false
+
+const microOtterDiscoveryWarning = (
+  raw: Record<string, unknown>,
+  fields: Record<string, unknown>,
+  ipAddress: string,
+  macAddress: string,
+): string => {
+  const target =
+    ipAddress && macAddress
+      ? `${ipAddress} (${macAddress})`
+      : ipAddress || macAddress || text(raw.endpoint) || 'unknown target'
+  const authMode = text(raw.authMode)
+  const reason = (
+    text(fields.summary) ||
+    (authMode === 'password'
+      ? 'password authentication failed or is not configured'
+      : authMode === 'mtls_pq'
+        ? 'mTLS authentication failed or is not configured'
+        : raw.authenticated === false
+          ? 'authentication failed or is required'
+          : 'host inventory was not collected')
+  ).replace(/\.+$/, '')
+  const hint =
+    authMode === 'password'
+      ? ' Configure Micro-Otter password credentials for this scan and re-scan to collect host inventory.'
+      : authMode === 'mtls_pq'
+        ? ' Configure Micro-Otter mTLS client credentials for this scan and re-scan to collect host inventory.'
+        : ''
+  return `Micro-Otter inventory was not collected for ${target}: ${reason}.${hint}`
+}
+
 export const parseOTserverOtter = (input: string): ImportResult => {
   if (Buffer.byteLength(input, 'utf8') > MAX_OTTER_IMPORT_FILE_SIZE)
     throw new Error('Otter JSON exceeds the 500 MiB import limit.')
@@ -303,6 +345,7 @@ export const parseOTserverOtter = (input: string): ImportResult => {
   const countInventory = inventorySizeBudget()
   const identities = new Set<string>()
   const unresolved: unknown[] = []
+  const importWarnings: string[] = []
   const assets = array(root.devices).flatMap((entry, index): ImportedAsset[] => {
     const device = record(entry)
     const identity = mac(device.macAddress, `devices[${index}].macAddress`)
@@ -360,7 +403,9 @@ export const parseOTserverOtter = (input: string): ImportResult => {
         const mergeFields = safeFields(originalFields, identity)
         let freshEndpoints: EndpointEvidence[] | undefined
         let inventoryEvidencePath: string | undefined
+        let discoveryOnlyMicroOtter = false
         let observationRaw = observation.raw
+        const observationWarnings = [...(observation.warnings as string[])]
         if (fields.ipAddress === undefined && typeof observation.ipAddress === 'string')
           fields.ipAddress = observation.ipAddress
         if (fields.macAddress === undefined && typeof observation.macAddress === 'string')
@@ -478,10 +523,24 @@ export const parseOTserverOtter = (input: string): ImportResult => {
           const candidateInventory = hasEmbeddedInventory
             ? raw.microOtterInventory
             : findRawMicroOtterInventory(raw)
-          if (source === 'micro-otter' && !candidateInventory) {
-            throw new Error(
-              `devices[${index}].observations[${observationIndex}].raw.microOtterInventory is required for micro-otter observations.`,
+          if (source === 'micro-otter' && candidateInventory === undefined) {
+            if (!isDiscoveryOnlyMicroOtter(raw)) {
+              throw new Error(
+                `devices[${index}].observations[${observationIndex}].raw.microOtterInventory is required for micro-otter observations.`,
+              )
+            }
+            discoveryOnlyMicroOtter = true
+            for (const field of Object.keys(mergeFields)) {
+              if (!microOtterDiscoveryFields.has(field)) delete mergeFields[field]
+            }
+            const warning = microOtterDiscoveryWarning(
+              raw,
+              originalFields,
+              text(observation.ipAddress) || text(originalFields.ipAddress),
+              identity,
             )
+            if (!observationWarnings.includes(warning)) observationWarnings.push(warning)
+            importWarnings.push(warning)
           }
           if (candidateInventory !== undefined) {
             const path = `devices[${index}].observations[${observationIndex}]`
@@ -562,7 +621,8 @@ export const parseOTserverOtter = (input: string): ImportResult => {
             }
           }
         }
-        if (!freshEndpoints) applyDescriptionFields(fields, mergeFields, fields.description)
+        if (!freshEndpoints && !discoveryOnlyMicroOtter)
+          applyDescriptionFields(fields, mergeFields, fields.description)
         const interfaces = array(device.interfaces).flatMap((entry) => {
           const value = record(entry)
           if (!['micro-otter', 'self-report'].includes(text(value.source))) return [entry]
@@ -582,7 +642,7 @@ export const parseOTserverOtter = (input: string): ImportResult => {
           interfaces,
           ports: array(device.ports),
           raw: observationRaw,
-          warnings: observation.warnings as string[],
+          warnings: observationWarnings,
         }
         const parsed = {
           ...evidence,
@@ -655,6 +715,7 @@ export const parseOTserverOtter = (input: string): ImportResult => {
       throw new Error(`unresolved[${index}].observedAt is invalid.`)
     const source =
       typeof value.source === 'string' && value.source in sources ? value.source : 'unknown'
+    const unresolvedWarnings = [...(value.warnings as string[])]
     if (source === 'micro-otter' || source === 'self-report') {
       const unresolvedRaw = record(value.raw)
       const unresolvedInventory =
@@ -671,6 +732,15 @@ export const parseOTserverOtter = (input: string): ImportResult => {
           throw new Error(
             `unresolved[${index}].raw.microOtterInventory is invalid: ${checked.error}`,
           )
+      } else if (source === 'micro-otter' && isDiscoveryOnlyMicroOtter(unresolvedRaw)) {
+        const warning = microOtterDiscoveryWarning(
+          unresolvedRaw,
+          record(value.fields),
+          text(value.ipAddress) || text(record(value.fields).ipAddress),
+          text(value.macAddress) || text(record(value.fields).macAddress),
+        )
+        if (!unresolvedWarnings.includes(warning)) unresolvedWarnings.push(warning)
+        importWarnings.push(warning)
       }
     }
     const evidence = expandPhysicalEvidence({
@@ -682,12 +752,17 @@ export const parseOTserverOtter = (input: string): ImportResult => {
           quality: sources[source],
           source,
           raw: value.raw,
-          warnings: value.warnings as string[],
+          warnings: unresolvedWarnings,
         },
       ],
     }).filter((asset) => asset.identity)
     if (evidence.length) assets.push(...evidence)
-    else unresolved.push(entry)
+    else
+      unresolved.push(
+        unresolvedWarnings.length !== (value.warnings as string[]).length
+          ? { ...value, warnings: unresolvedWarnings }
+          : entry,
+      )
   }
 
   const links = array(root.links).map((entry, index): ImportedTopologyLink => {
@@ -758,6 +833,7 @@ export const parseOTserverOtter = (input: string): ImportResult => {
         : []),
       ...(root.warnings as string[]),
       ...(root.errors as string[]),
+      ...importWarnings,
     ],
   }
 }

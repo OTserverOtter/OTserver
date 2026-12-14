@@ -1421,9 +1421,13 @@ export const OtterProfiles: CollectionConfig = {
                     {
                       name: 'microOtterAuthMode',
                       type: 'select',
-                      defaultValue: 'none',
+                      defaultValue: 'auto',
                       label: 'Micro-Otter authentication mode',
                       options: [
+                        {
+                          label: 'Auto (negotiate per target from stored credentials)',
+                          value: 'auto',
+                        },
                         { label: 'None (PQ-TLS server verification only)', value: 'none' },
                         { label: 'Password (HTTP Basic over PQ-TLS)', value: 'password' },
                         {
@@ -1433,7 +1437,7 @@ export const OtterProfiles: CollectionConfig = {
                       ],
                       admin: {
                         description:
-                          'Authentication mode required by target Micro-Otter agents. Store passwords or custom mTLS credentials below, or let a capable scanner generate its own ML-DSA-65 client certificate.',
+                          'Authentication mode for target Micro-Otter agents. Auto negotiates per target using all stored Micro-Otter credentials and falls back to unauthenticated PQ-TLS when no auth is required. Choose None, Password, or Mutual PQ-TLS to restrict scans to a single mode.',
                       },
                     },
                     {

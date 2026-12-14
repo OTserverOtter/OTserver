@@ -222,6 +222,134 @@ it('preserves independent endpoint evidence and adds the source to legacy protoc
   expect(asset.observations?.[1].mergeFields).not.toHaveProperty('networkMask')
 })
 
+it('imports discovery-only micro-otter observations with actionable warnings instead of failing', () => {
+  const passwordDiscovery = {
+    source: 'micro-otter',
+    observedAt,
+    ipAddress: target,
+    macAddress: primary,
+    fields: {
+      ipAddress: target,
+      lastSeen: observedAt,
+      macAddress: primary,
+      networkAdapterVendor: 'Raspberry Pi Trading Ltd',
+      protocols: ['micro-otter'],
+      status: 'online',
+      summary: 'Micro-Otter agent v0.2.4 (password authentication required)',
+      // Unverified inventory fields must not be merged without a validated inventory document.
+      hostname: 'unverified-host',
+      description: 'Siemens, SIMATIC S7, CPU 1513F-1 PN, 6ES7 513-1FM03-0AB0, HW: 5, FW: V4.1.2',
+    },
+    raw: {
+      authMode: 'password',
+      authenticated: false,
+      endpoint: `https://${target}:7984/`,
+      inventoryCollected: false,
+      port: 7984,
+      trustMode: 'unpinned',
+    },
+    warnings: [],
+  }
+  const mtlsDiscovery = {
+    source: 'micro-otter',
+    observedAt,
+    ipAddress: target,
+    macAddress: primary,
+    fields: { protocols: ['micro-otter'] },
+    raw: { authMode: 'mtls_pq', authenticated: false, inventoryCollected: false },
+    warnings: [],
+  }
+  const unauthenticatedDiscovery = {
+    source: 'micro-otter',
+    observedAt,
+    macAddress: primary,
+    fields: {},
+    raw: { authenticated: false },
+    warnings: [],
+  }
+  const notCollectedDiscovery = {
+    source: 'micro-otter',
+    observedAt,
+    fields: {},
+    raw: { inventoryCollected: false },
+    warnings: [],
+  }
+  const passwordFallbackDiscovery = {
+    source: 'micro-otter',
+    observedAt,
+    fields: {},
+    raw: { authMode: 'password', inventoryCollected: false },
+    warnings: [],
+  }
+
+  const parsed = parse({
+    devices: [
+      {
+        ...device,
+        observations: [
+          passwordDiscovery,
+          mtlsDiscovery,
+          unauthenticatedDiscovery,
+          notCollectedDiscovery,
+          passwordFallbackDiscovery,
+        ],
+      },
+    ],
+    unresolved: [
+      {
+        source: 'micro-otter',
+        observedAt,
+        ipAddress: '192.0.2.99',
+        fields: {
+          ipAddress: '192.0.2.99',
+          summary: 'Micro-Otter agent v0.2.4 (password authentication required)',
+        },
+        raw: { authMode: 'password', authenticated: false, inventoryCollected: false },
+        warnings: [],
+      },
+      {
+        source: 'micro-otter',
+        observedAt,
+        fields: {},
+        raw: { endpoint: 'https://192.0.2.100:7984/', inventoryCollected: false },
+        warnings: [],
+      },
+      {
+        source: 'micro-otter',
+        observedAt,
+        fields: {},
+        raw: { inventoryCollected: false },
+        warnings: [],
+      },
+    ],
+  })
+
+  expect(parsed.assets).toHaveLength(1)
+  expect(parsed.assets[0].hostname).toBeUndefined()
+  expect(parsed.assets[0].vendor).toBeUndefined()
+  expect(parsed.assets[0].observations?.[0].warnings).toEqual([
+    `Micro-Otter inventory was not collected for ${target} (${primary}): Micro-Otter agent v0.2.4 (password authentication required). Configure Micro-Otter password credentials for this scan and re-scan to collect host inventory.`,
+  ])
+  expect(parsed.warnings).toEqual(
+    expect.arrayContaining([
+      `Micro-Otter inventory was not collected for ${target} (${primary}): Micro-Otter agent v0.2.4 (password authentication required). Configure Micro-Otter password credentials for this scan and re-scan to collect host inventory.`,
+      `Micro-Otter inventory was not collected for ${target} (${primary}): mTLS authentication failed or is not configured. Configure Micro-Otter mTLS client credentials for this scan and re-scan to collect host inventory.`,
+      `Micro-Otter inventory was not collected for ${primary}: authentication failed or is required.`,
+      `Micro-Otter inventory was not collected for ${primary}: host inventory was not collected.`,
+      `Micro-Otter inventory was not collected for ${primary}: password authentication failed or is not configured. Configure Micro-Otter password credentials for this scan and re-scan to collect host inventory.`,
+      'Micro-Otter inventory was not collected for 192.0.2.99: Micro-Otter agent v0.2.4 (password authentication required). Configure Micro-Otter password credentials for this scan and re-scan to collect host inventory.',
+      'Micro-Otter inventory was not collected for https://192.0.2.100:7984/: host inventory was not collected.',
+      'Micro-Otter inventory was not collected for unknown target: host inventory was not collected.',
+    ]),
+  )
+  expect(parsed.unresolved?.[0]).toMatchObject({
+    source: 'micro-otter',
+    warnings: [
+      'Micro-Otter inventory was not collected for 192.0.2.99: Micro-Otter agent v0.2.4 (password authentication required). Configure Micro-Otter password credentials for this scan and re-scan to collect host inventory.',
+    ],
+  })
+})
+
 it('preserves unresolved legacy and unknown evidence but rejects malformed unresolved reports', () => {
   const legacy = { ...report, source: 'self-report', raw: {} }
   const unknown = { ...report, source: 'unrecognized', raw: {} }

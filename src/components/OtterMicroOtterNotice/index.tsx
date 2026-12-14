@@ -32,7 +32,7 @@ const OtterMicroOtterNotice: UIFieldClientComponent = () => {
   const [scannerValue, microOtterEnabled, authModeValue] = useFormFields(([fields]) => [
     fields.scanner?.value,
     Boolean(fields['configuration.microOtter']?.value),
-    String(fields['configuration.microOtterAuthMode']?.value || 'none'),
+    String(fields['configuration.microOtterAuthMode']?.value || 'auto'),
   ])
   const scannerID =
     collectionSlug === 'otter-scanners'

@@ -331,7 +331,7 @@ it('selects only compatible legacy credentials and refuses runs without authenti
     overrideAccess: false,
     data: { name: 'Legacy credentials', site: site.id, scanner: scanner.id, configuration },
   })
-  const queue = async (authMode: 'password' | 'mtls_pq' | 'none', stored: unknown) => {
+  const queue = async (authMode: 'auto' | 'password' | 'mtls_pq' | 'none', stored: unknown) => {
     await payload.update({
       collection: 'otter-profiles',
       id: profile.id,
@@ -415,6 +415,38 @@ it('selects only compatible legacy credentials and refuses runs without authenti
     expect(mtlsRun.configSnapshot).not.toHaveProperty('microOtterPinnedFingerprints')
     const anonymousRun = await readRun(await queue('none', legacyPair))
     expect(anonymousRun.encryptedCredentialsSnapshot).toBeNull()
+
+    // New profiles default to microOtterAuthMode: 'auto', which omits microOtterAuthMode for
+    // scanner auto-negotiation and forwards all valid stored Micro-Otter credentials.
+    expect((profile.configuration as Record<string, unknown>).microOtterAuthMode).toBe('auto')
+    const autoMixedRun = await readRun(
+      await queue('auto', [
+        null,
+        { authMode: 'password', username: 'otter', password: 'auto-password' },
+        { authMode: 'mtls_pq', ...legacyPair },
+      ]),
+    )
+    expect(autoMixedRun.configSnapshot).not.toHaveProperty('microOtterAuthMode')
+    expect(decryptOtterCredentials(autoMixedRun.encryptedCredentialsSnapshot)).toEqual({
+      microOtterCredentials: [
+        { authMode: 'password', username: 'otter', password: 'auto-password' },
+        { authMode: 'mtls_pq', ...legacyPair },
+        { authMode: 'none' },
+      ],
+    })
+    const autoExplicitNoneRun = await readRun(
+      await queue('auto', [{ authMode: 'none' }, { password: 'auto-only-password' }]),
+    )
+    expect(autoExplicitNoneRun.configSnapshot).not.toHaveProperty('microOtterAuthMode')
+    expect(decryptOtterCredentials(autoExplicitNoneRun.encryptedCredentialsSnapshot)).toEqual({
+      microOtterCredentials: [
+        { authMode: 'none' },
+        { authMode: 'password', password: 'auto-only-password' },
+      ],
+    })
+    const autoEmptyRun = await readRun(await queue('auto', [{ password: '' }]))
+    expect(autoEmptyRun.configSnapshot).not.toHaveProperty('microOtterAuthMode')
+    expect(autoEmptyRun.encryptedCredentialsSnapshot).toBeNull()
   } finally {
     vi.unstubAllEnvs()
   }

@@ -165,6 +165,7 @@ const isIPv4Address = (value: string) =>
   value.split('.').length === 4 &&
   value.split('.').every((part) => /^\d{1,3}$/.test(part) && Number(part) <= 255)
 const microOtterAuthModes = new Set(['none', 'password', 'mtls_pq'])
+const microOtterProfileAuthModes = new Set(['auto', 'none', 'password', 'mtls_pq'])
 const sha256Fingerprint = /^(?:[0-9a-fA-F]{64}|(?:[0-9a-fA-F]{2}:){31}[0-9a-fA-F]{2})$/
 const certificateBlock =
   /-----BEGIN CERTIFICATE-----\r?\n([A-Za-z0-9+/=\r\n]+)\r?\n-----END CERTIFICATE-----(?=\r?\n|$)/y
@@ -517,9 +518,12 @@ export const validateOtterConfiguration = (input: unknown) => {
   if (
     config.microOtterAuthMode !== undefined &&
     (typeof config.microOtterAuthMode !== 'string' ||
-      !microOtterAuthModes.has(config.microOtterAuthMode))
+      !microOtterProfileAuthModes.has(config.microOtterAuthMode))
   )
-    throw new APIError('Micro-Otter authentication mode must be none, password, or mtls_pq.', 400)
+    throw new APIError(
+      'Micro-Otter authentication mode must be auto, none, password, or mtls_pq.',
+      400,
+    )
   if (config.microOtterTargets !== undefined)
     validateIPv4TargetList(config.microOtterTargets, 'Micro-Otter targets', true)
   if (

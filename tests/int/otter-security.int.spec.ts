@@ -320,6 +320,17 @@ describe('Otter security and scheduling boundaries', () => {
     expect(() => validateOtterConfiguration({ targets: ['192.0.2.1'], microOtterPort: 0 })).toThrow(
       /port/i,
     )
+    expect(
+      validateOtterConfiguration({
+        targets: ['192.0.2.1'],
+        microOtter: true,
+        microOtterAuthMode: 'auto',
+      }),
+    ).toMatchObject({
+      targets: ['192.0.2.1'],
+      microOtter: true,
+      microOtterAuthMode: 'auto',
+    })
     expect(() =>
       validateOtterConfiguration({ targets: ['192.0.2.1'], microOtterAuthMode: 'bearer' }),
     ).toThrow(/authentication mode/i)
