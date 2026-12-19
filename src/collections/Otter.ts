@@ -1245,16 +1245,6 @@ export const OtterProfiles: CollectionConfig = {
                           'Report the local scanner host’s own operating system, hardware, software, security posture, and network details as a high-quality self-report observation. Requires a scanner supporting self-report-v1 or self-report-v2.',
                       },
                     },
-                    {
-                      name: 'microOtter',
-                      type: 'checkbox',
-                      defaultValue: false,
-                      label: 'Query Micro-Otter agents',
-                      admin: {
-                        description:
-                          'Query OTserver Micro-Otter host inventory agents over PQ-TLS 1.3 (HTTPS GET /api/v1/all). Requires a scanner advertising the micro-otter-v1 capability and a CA certificate or pinned SHA-256 fingerprint.',
-                      },
-                    },
                   ],
                 },
               ],
@@ -1262,7 +1252,7 @@ export const OtterProfiles: CollectionConfig = {
             {
               label: 'Protocol Configuration',
               description:
-                'Configure protocol-specific ports, NetIDs, self-report collector options, and Micro-Otter trust anchors.',
+                'Configure protocol-specific ports, NetIDs, and self-report collector options.',
               fields: [
                 {
                   type: 'collapsible',
@@ -1397,93 +1387,103 @@ export const OtterProfiles: CollectionConfig = {
                     },
                   ],
                 },
+              ],
+            },
+            {
+              label: 'Micro-Otter',
+              description: 'Read-only host inventory from remote Micro-Otter agents.',
+              fields: [
                 {
-                  type: 'collapsible',
-                  label: 'Micro-Otter host inventory',
-                  admin: { initCollapsed: true },
-                  fields: [
-                    {
-                      name: 'microOtterCapabilityStatus',
-                      type: 'ui',
-                      admin: { components: { Field: '@/components/OtterMicroOtterNotice' } },
-                    },
-                    {
-                      name: 'microOtterPort',
-                      type: 'number',
-                      defaultValue: 7984,
-                      min: 1,
-                      max: 65535,
-                      label: 'Micro-Otter port',
-                      admin: {
-                        description: 'TCP port for Micro-Otter HTTPS queries (default 7984).',
-                      },
-                    },
-                    {
-                      name: 'microOtterAuthMode',
-                      type: 'select',
-                      defaultValue: 'auto',
-                      label: 'Micro-Otter authentication mode',
-                      options: [
-                        {
-                          label: 'Auto (negotiate per target from stored credentials)',
-                          value: 'auto',
-                        },
-                        { label: 'None (PQ-TLS server verification only)', value: 'none' },
-                        { label: 'Password (HTTP Basic over PQ-TLS)', value: 'password' },
-                        {
-                          label: 'Mutual PQ-TLS (ML-DSA-65 client certificate)',
-                          value: 'mtls_pq',
-                        },
-                      ],
-                      admin: {
-                        description:
-                          'Authentication mode for target Micro-Otter agents. Auto negotiates per target using all stored Micro-Otter credentials and falls back to unauthenticated PQ-TLS when no auth is required. Choose None, Password, or Mutual PQ-TLS to restrict scans to a single mode.',
-                      },
-                    },
-                    {
-                      name: 'microOtterTargets',
-                      type: 'text',
-                      hasMany: true,
-                      maxRows: 1024,
-                      label: 'Micro-Otter target scope',
-                      admin: {
-                        description:
-                          'Optional IPv4 addresses or CIDR ranges to query for Micro-Otter. Leave empty to query the scan targets above.',
-                      },
-                    },
-                    {
-                      name: 'microOtterTimeoutSeconds',
-                      type: 'number',
-                      defaultValue: 10,
-                      min: 1,
-                      max: 120,
-                      label: 'Micro-Otter timeout (seconds)',
-                      admin: {
-                        description:
-                          'Per-host HTTPS request timeout in seconds, from 1 to 120 (default 10).',
-                      },
-                    },
-                    {
-                      name: 'microOtterCaPem',
-                      type: 'textarea',
-                      maxLength: 65_536,
-                      label: 'Micro-Otter CA certificate (PEM)',
-                      admin: {
-                        description:
-                          'Optional PEM-encoded ML-DSA-65 CA bundle used to tighten Micro-Otter agent certificate verification. Leave empty to accept any valid ML-DSA-65 server certificate over PQ-TLS 1.3.',
-                      },
-                    },
-                    {
-                      name: 'microOtterPinnedFingerprints',
-                      type: 'json',
-                      defaultValue: {},
-                      label: 'Micro-Otter pinned SHA-256 fingerprints',
-                      admin: {
-                        description:
-                          'Optional map of IPv4 addresses (or "*" as a fallback) to 64-character hex SHA-256 leaf certificate fingerprints (colons optional).',
-                      },
-                    },
+                  name: 'microOtter',
+                  type: 'checkbox',
+                  defaultValue: false,
+                  label: 'Query Micro-Otter agents',
+                  admin: {
+                    description: 'Requires a scanner that supports micro-otter-v1.',
+                  },
+                },
+                {
+                  name: 'microOtterAuthMode',
+                  type: 'select',
+                  defaultValue: 'auto',
+                  label: 'Authentication mode',
+                  options: [
+                    { label: 'Auto', value: 'auto' },
+                    { label: 'None (no client credentials)', value: 'none' },
+                    { label: 'Password (HTTP Basic over PQ-TLS)', value: 'password' },
+                    { label: 'Mutual PQ-TLS (ML-DSA-65 client certificate)', value: 'mtls_pq' },
                   ],
+                  admin: {
+                    description:
+                      'Auto checks what each agent requires. It connects without credentials when the agent allows it, or tries matching entries from the Credentials tab until one works.',
+                  },
+                },
+                {
+                  name: 'microOtterCapabilityStatus',
+                  type: 'ui',
+                  admin: { components: { Field: '@/components/OtterMicroOtterNotice' } },
+                },
+                {
+                  name: 'microOtterTargets',
+                  type: 'text',
+                  hasMany: true,
+                  maxRows: 1024,
+                  label: 'Micro-Otter target scope',
+                  admin: {
+                    description:
+                      'Optional IPv4 addresses or CIDR ranges. Leave empty to use the scan targets on the General tab.',
+                  },
+                },
+                {
+                  name: 'microOtterPort',
+                  type: 'number',
+                  defaultValue: 7984,
+                  min: 1,
+                  max: 65535,
+                  label: 'Micro-Otter port',
+                  admin: { description: 'TCP port for Micro-Otter HTTPS queries (default 7984).' },
+                },
+                {
+                  name: 'microOtterTimeoutSeconds',
+                  type: 'number',
+                  defaultValue: 10,
+                  min: 1,
+                  max: 120,
+                  label: 'Micro-Otter timeout (seconds)',
+                  admin: {
+                    description:
+                      'Per-host HTTPS request timeout in seconds, from 1 to 120 (default 10).',
+                  },
+                },
+                {
+                  name: 'microOtterCaPem',
+                  type: 'textarea',
+                  maxLength: 65_536,
+                  label: 'Micro-Otter CA certificate (PEM)',
+                  admin: {
+                    description:
+                      'Optional PEM-encoded ML-DSA-65 CA bundle for server verification.',
+                  },
+                },
+                {
+                  name: 'microOtterPinnedFingerprints',
+                  type: 'json',
+                  defaultValue: {},
+                  label: 'Micro-Otter pinned SHA-256 fingerprints',
+                  admin: {
+                    description:
+                      'Optional map of IPv4 addresses (or "*" as a fallback) to 64-character hex SHA-256 leaf certificate fingerprints (colons optional).',
+                  },
+                },
+              ],
+            },
+            {
+              label: 'Credentials',
+              fields: [
+                {
+                  name: 'credentialSettings',
+                  type: 'ui',
+                  admin: { components: { Field: '@/components/OtterCredentialsField' } },
                 },
               ],
             },
@@ -1534,11 +1534,6 @@ export const OtterProfiles: CollectionConfig = {
       type: 'checkbox',
       admin: { readOnly: true },
       defaultValue: false,
-    },
-    {
-      name: 'credentialSettings',
-      type: 'ui',
-      admin: { components: { Field: '@/components/OtterCredentialsField' } },
     },
     {
       name: 'encryptedCredentials',

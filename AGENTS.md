@@ -255,11 +255,14 @@ The scanner-source fallback is low quality. User-entered import overrides are hu
   `micro-otter` observations and protocol type; it defaults to `false`, requires the
   `micro-otter-v1` scanner capability when `true`, accepts optional `microOtterCaPem` or
   `microOtterPinnedFingerprints` to tighten PQ-TLS server trust (otherwise accepting valid
-  ML-DSA-65 server certificates), requires stored encrypted `microOtterCredentials` for `password`
+  ML-DSA-65 server certificates). Configure queries on the Micro-Otter tab and manage write-only
+  credentials on the shared Credentials tab. The default Auto mode leaves mode selection to Otter
+  and forwards all valid stored Micro-Otter credentials. Explicit modes require stored encrypted
+  `microOtterCredentials` for `password`
   mode and for `mtls_pq` mode unless the scanner advertises `micro-otter-client-cert-v1` (in which
   case the scanner generates and uses its own local ML-DSA-65 Client CA and client certificate,
-  never transmitting private keys), and strips `microOtter*` fields and `microOtterCredentials`
-  from run snapshots when `false`. Keep SMBIOS/DMI serials descriptive only
+  never transmitting private keys). Strip `microOtter*` fields and `microOtterCredentials`
+  from run snapshots when disabled. Keep SMBIOS/DMI serials descriptive only
   (never auto-mint `asset-identifiers` keys from them) and keep `networkAdapterVendor` separate
   from hardware `vendor`.
   The scanner's embedded inventory listener is separate from scan queries. Scanners with

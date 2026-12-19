@@ -325,7 +325,7 @@ describe('Micro-Otter inventory-v1 validator and mapper', () => {
     ).toMatchObject({ selfReport: true })
   })
 
-  it('separates Otter configuration tabs into Protocols & Features and Protocol Configuration', () => {
+  it('keeps Micro-Otter scan settings and credentials directly accessible in configuration tabs', () => {
     const configGroup = OtterProfiles.fields.find(
       (field) => 'name' in field && field.name === 'configuration',
     )
@@ -340,6 +340,8 @@ describe('Micro-Otter inventory-v1 validator and mapper', () => {
       'General',
       'Protocols & Features',
       'Protocol Configuration',
+      'Micro-Otter',
+      'Credentials',
     ])
 
     const protocolsTab = tabs[1]
@@ -355,7 +357,7 @@ describe('Micro-Otter inventory-v1 validator and mapper', () => {
       activateSection && activateSection.type === 'collapsible'
         ? activateSection.fields.map((field) => ('name' in field ? field.name : ''))
         : []
-    expect(activateNames).toEqual(['allowDcpSource', 'selfReport', 'microOtter'])
+    expect(activateNames).toEqual(['allowDcpSource', 'selfReport'])
 
     const protocolConfigTab = tabs[2]
     const configSectionLabels = protocolConfigTab.fields
@@ -365,7 +367,24 @@ describe('Micro-Otter inventory-v1 validator and mapper', () => {
       'Beckhoff ADS',
       'OPC UA',
       'Self-report (Internal Micro-Otter collector)',
-      'Micro-Otter host inventory',
     ])
+
+    expect(tabs[3].fields).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ name: 'microOtter', type: 'checkbox', defaultValue: false }),
+        expect.objectContaining({
+          name: 'microOtterAuthMode',
+          type: 'select',
+          defaultValue: 'auto',
+        }),
+      ]),
+    )
+    expect(tabs[4].fields).toContainEqual(
+      expect.objectContaining({
+        name: 'credentialSettings',
+        type: 'ui',
+        admin: { components: { Field: '@/components/OtterCredentialsField' } },
+      }),
+    )
   })
 })

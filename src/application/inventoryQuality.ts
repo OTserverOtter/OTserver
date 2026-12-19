@@ -1,5 +1,6 @@
 import type { PaginatedDocs, Payload, PayloadRequest, TypedUser, Where } from 'payload'
 import type { Asset, NetworkEndpoint, ServiceBinding, VirtualSystem } from '../payload-types'
+import { dashboardAggregate } from './dashboardCache'
 import {
   assessInventory,
   inventoryCustomMappings,
@@ -15,6 +16,25 @@ type Options = {
   includeDetails?: boolean
   includeVirtual?: boolean
 }
+
+const summaryFields = {
+  assetClass: true,
+  assetNumber: true,
+  customFields: true,
+  deviceAccounts: true,
+  deviceLogging: true,
+  hostname: true,
+  inventoryNotApplicable: true,
+  ipAddress: true,
+  location: true,
+  macAddress: true,
+  manualTags: true,
+  model: true,
+  operatingSystem: true,
+  protocols: true,
+  supportedProtocols: true,
+  vendor: true,
+} as const
 
 export type InventoryQualityRow = {
   asset: Asset | VirtualSystem
@@ -32,14 +52,12 @@ export type InventoryQualityRow = {
   statuses: Record<(typeof inventoryPriorityFields)[number]['value'], InventoryFieldStatus>
 }
 
-export async function* inventoryQualityRows({
-  payload,
-  req,
-  user,
-  where,
-  includeDetails,
-  includeVirtual = true,
-}: Options) {
+export const inventoryQualityRows = (options: Options) => readInventory(options, false)
+
+async function* readInventory(
+  { payload, req, user, where, includeDetails, includeVirtual = true }: Options,
+  summaryOnly: boolean,
+) {
   const principal = req ? { req } : { user: user ?? undefined }
   const mappings = new Map<string, string[]>()
   let definitionAfter: string | undefined
@@ -62,7 +80,9 @@ export async function* inventoryQualityRows({
     for (const definition of definitions.docs) {
       if (!definition.inventoryEquivalent) continue
       const key = definition.inventoryEquivalent
-      mappings.set(key, [...(mappings.get(key) || []), String(definition.id)])
+      const ids = mappings.get(key) || []
+      ids.push(String(definition.id))
+      mappings.set(key, ids)
     }
     if (definitions.docs.length < 100) break
     definitionAfter = definitions.docs.at(-1)!.id
@@ -151,7 +171,7 @@ export async function* inventoryQualityRows({
 
   let after: string | undefined
   for (;;) {
-    const page: PaginatedDocs<Asset> = await payload.find({
+    const page = (await payload.find({
       collection: 'assets',
       depth: 0,
       limit: 100,
@@ -159,6 +179,16 @@ export async function* inventoryQualityRows({
       overrideAccess: false,
       ...principal,
       sort: 'id',
+      ...(summaryOnly
+        ? {
+            select: {
+              ...summaryFields,
+              fieldProvenance: true,
+              networkAddresses: true,
+              networkMACs: true,
+            },
+          }
+        : {}),
       where: {
         and: [
           { lifecycle: { not_in: ['merged', 'replaced', 'retired'] } },
@@ -166,7 +196,7 @@ export async function* inventoryQualityRows({
           ...(after ? [{ id: { greater_than: after } }] : []),
         ],
       },
-    })
+    })) as PaginatedDocs<Asset>
     if (!page.docs.length) break
     const siteNames = new Map<string, string>()
     const classNames = new Map<string, string>()
@@ -175,7 +205,7 @@ export async function* inventoryQualityRows({
       string,
       Map<string, { observedAt: string; label: string; vlans: number[] }>
     >()
-    if (includeDetails) {
+    if (includeDetails && !summaryOnly) {
       const sites = await payload.find({
         collection: 'sites',
         depth: 0,
@@ -224,7 +254,11 @@ export async function* inventoryQualityRows({
         })
         for (const endpoint of result.docs) {
           const id = typeof endpoint.asset === 'object' ? endpoint.asset?.id : endpoint.asset
-          if (id) endpoints.set(String(id), [...(endpoints.get(String(id)) || []), endpoint])
+          if (id) {
+            const items = endpoints.get(String(id)) || []
+            items.push(endpoint)
+            endpoints.set(String(id), items)
+          }
         }
         if (result.docs.length < 100) break
         endpointAfter = result.docs.at(-1)!.id
@@ -280,6 +314,7 @@ export async function* inventoryQualityRows({
       }
     }
     const services = new Map<string, ServiceBinding[]>()
+    const assetsWithServices = new Set<string>()
     let serviceAfter: string | undefined
     for (;;) {
       const bindings = await payload.find({
@@ -290,6 +325,7 @@ export async function* inventoryQualityRows({
         overrideAccess: false,
         ...principal,
         sort: 'id',
+        ...(summaryOnly ? { select: { asset: true } } : {}),
         where: {
           and: [
             { asset: { in: page.docs.map(({ id }) => id) } },
@@ -300,7 +336,14 @@ export async function* inventoryQualityRows({
       })
       for (const binding of bindings.docs) {
         const id = typeof binding.asset === 'object' ? binding.asset?.id : binding.asset
-        if (id) services.set(String(id), [...(services.get(String(id)) || []), binding])
+        if (id) {
+          if (summaryOnly) assetsWithServices.add(String(id))
+          else {
+            const items = services.get(String(id)) || []
+            items.push(binding as ServiceBinding)
+            services.set(String(id), items)
+          }
+        }
       }
       if (bindings.docs.length < 100) break
       serviceAfter = bindings.docs.at(-1)!.id
@@ -314,7 +357,7 @@ export async function* inventoryQualityRows({
       const { conflictingMappings, equivalents, statuses } = statusesFor(
         asset,
         criticality,
-        assetServices.length > 0,
+        summaryOnly ? assetsWithServices.has(String(asset.id)) : assetServices.length > 0,
       )
       yield {
         asset,
@@ -340,7 +383,7 @@ export async function* inventoryQualityRows({
   if (!includeVirtual) return
   after = undefined
   for (;;) {
-    const page: PaginatedDocs<VirtualSystem> = await payload.find({
+    const page = (await payload.find({
       collection: 'virtual-systems',
       depth: 0,
       limit: 100,
@@ -348,6 +391,7 @@ export async function* inventoryQualityRows({
       overrideAccess: false,
       ...principal,
       sort: 'id',
+      ...(summaryOnly ? { select: { ...summaryFields, services: true } } : {}),
       where: {
         and: [
           { lifecycle: { not_equals: 'retired' } },
@@ -355,11 +399,11 @@ export async function* inventoryQualityRows({
           ...(after ? [{ id: { greater_than: after } }] : []),
         ],
       },
-    })
+    })) as PaginatedDocs<VirtualSystem>
     if (!page.docs.length) break
     const siteNames = new Map<string, string>()
     const classNames = new Map<string, string>()
-    if (includeDetails) {
+    if (includeDetails && !summaryOnly) {
       const sites = await payload.find({
         collection: 'sites',
         depth: 0,
@@ -426,47 +470,32 @@ type InventoryQualitySummary = {
   unresolved: Record<(typeof inventoryPriorityFields)[number]['value'], number>
 }
 
-// Dashboard KPIs tolerate brief staleness; the cache keeps repeated admin
-// dashboard loads from re-scanning the whole asset table.
-const SUMMARY_CACHE_MS = 60_000
-const summaryCache = new Map<string, { at: number; summary: InventoryQualitySummary }>()
-
-export const inventoryQualitySummary = async (
-  options: Options,
-): Promise<InventoryQualitySummary> => {
-  const principal = options.req?.user ?? options.user
-  const key = [
-    principal?.id ?? 'anonymous',
-    JSON.stringify(options.where ?? null),
-    options.includeDetails ? 'details' : '',
-    options.includeVirtual === false ? 'no-virtual' : '',
-  ].join('|')
-  const now = Date.now()
-  const cached = summaryCache.get(key)
-  if (cached && now - cached.at < SUMMARY_CACHE_MS) return cached.summary
-  let assets = 0
-  let documented = 0
-  const unresolved = Object.fromEntries(
-    inventoryPriorityFields.map(({ value }) => [value, 0]),
-  ) as Record<(typeof inventoryPriorityFields)[number]['value'], number>
-  for await (const { statuses } of inventoryQualityRows(options)) {
-    assets++
-    for (const { value } of inventoryPriorityFields) {
-      if (statuses[value] === 'recorded' || statuses[value] === 'not-applicable') documented++
-      else unresolved[value]++
-    }
-  }
-  const summary: InventoryQualitySummary = {
-    assets,
-    documented,
-    total: assets * inventoryPriorityFields.length,
-    percentage: assets
-      ? Math.round((100 * documented) / (assets * inventoryPriorityFields.length))
-      : null,
-    unresolved,
-  }
-  for (const [entryKey, entry] of summaryCache)
-    if (now - entry.at >= SUMMARY_CACHE_MS) summaryCache.delete(entryKey)
-  summaryCache.set(key, { at: now, summary })
-  return summary
-}
+export const inventoryQualitySummary = async (options: Options): Promise<InventoryQualitySummary> =>
+  dashboardAggregate(
+    options,
+    ['inventory-quality', options.where ?? null, options.includeDetails, options.includeVirtual],
+    async (req) => {
+      let assets = 0
+      let documented = 0
+      const unresolved = Object.fromEntries(
+        inventoryPriorityFields.map(({ value }) => [value, 0]),
+      ) as Record<(typeof inventoryPriorityFields)[number]['value'], number>
+      for await (const { statuses } of readInventory(req ? { ...options, req } : options, true)) {
+        assets++
+        for (const { value } of inventoryPriorityFields) {
+          if (statuses[value] === 'recorded' || statuses[value] === 'not-applicable') documented++
+          else unresolved[value]++
+        }
+      }
+      const summary: InventoryQualitySummary = {
+        assets,
+        documented,
+        total: assets * inventoryPriorityFields.length,
+        percentage: assets
+          ? Math.round((100 * documented) / (assets * inventoryPriorityFields.length))
+          : null,
+        unresolved,
+      }
+      return summary
+    },
+  )

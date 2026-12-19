@@ -1418,10 +1418,6 @@ export interface OtterProfile {
      */
     selfReport?: boolean | null;
     /**
-     * Query OTserver Micro-Otter host inventory agents over PQ-TLS 1.3 (HTTPS GET /api/v1/all). Requires a scanner advertising the micro-otter-v1 capability and a CA certificate or pinned SHA-256 fingerprint.
-     */
-    microOtter?: boolean | null;
-    /**
      * Optional six-octet AMS NetID. Leave empty to derive it from the selected adapter.
      */
     adsSourceNetId?: string | null;
@@ -1463,23 +1459,27 @@ export interface OtterProfile {
       excludeFields?: string[] | null;
     };
     /**
-     * TCP port for Micro-Otter HTTPS queries (default 7984).
+     * Requires a scanner that supports micro-otter-v1.
      */
-    microOtterPort?: number | null;
+    microOtter?: boolean | null;
     /**
-     * Authentication mode for target Micro-Otter agents. Auto negotiates per target using all stored Micro-Otter credentials and falls back to unauthenticated PQ-TLS when no auth is required. Choose None, Password, or Mutual PQ-TLS to restrict scans to a single mode.
+     * Auto checks what each agent requires. It connects without credentials when the agent allows it, or tries matching entries from the Credentials tab until one works.
      */
     microOtterAuthMode?: ('auto' | 'none' | 'password' | 'mtls_pq') | null;
     /**
-     * Optional IPv4 addresses or CIDR ranges to query for Micro-Otter. Leave empty to query the scan targets above.
+     * Optional IPv4 addresses or CIDR ranges. Leave empty to use the scan targets on the General tab.
      */
     microOtterTargets?: string[] | null;
+    /**
+     * TCP port for Micro-Otter HTTPS queries (default 7984).
+     */
+    microOtterPort?: number | null;
     /**
      * Per-host HTTPS request timeout in seconds, from 1 to 120 (default 10).
      */
     microOtterTimeoutSeconds?: number | null;
     /**
-     * Optional PEM-encoded ML-DSA-65 CA bundle used to tighten Micro-Otter agent certificate verification. Leave empty to accept any valid ML-DSA-65 server certificate over PQ-TLS 1.3.
+     * Optional PEM-encoded ML-DSA-65 CA bundle for server verification.
      */
     microOtterCaPem?: string | null;
     /**
@@ -3085,7 +3085,6 @@ export interface OtterProfilesSelect<T extends boolean = true> {
         noCdp?: T;
         allowDcpSource?: T;
         selfReport?: T;
-        microOtter?: T;
         adsSourceNetId?: T;
         adsTargetNetIds?: T;
         adsPorts?: T;
@@ -3105,9 +3104,10 @@ export interface OtterProfilesSelect<T extends boolean = true> {
                   };
               excludeFields?: T;
             };
-        microOtterPort?: T;
+        microOtter?: T;
         microOtterAuthMode?: T;
         microOtterTargets?: T;
+        microOtterPort?: T;
         microOtterTimeoutSeconds?: T;
         microOtterCaPem?: T;
         microOtterPinnedFingerprints?: T;

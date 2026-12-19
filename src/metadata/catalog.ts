@@ -48,6 +48,27 @@ export const metadataLicense = {
   license: 'CC-BY-NC-4.0',
   licenseURL: 'https://creativecommons.org/licenses/by-nc/4.0/',
 }
+const productIndexes = new WeakMap<
+  Catalog,
+  Map<string, { product: CatalogProduct; order: number }[]>
+>()
+
+export const catalogProductsByID = (catalog: Catalog, ids: Iterable<string>): CatalogProduct[] => {
+  let index = productIndexes.get(catalog)
+  if (!index) {
+    index = new Map()
+    catalog.devices.forEach((product, order) => {
+      const entries = index!.get(product.id) ?? []
+      entries.push({ product, order })
+      index!.set(product.id, entries)
+    })
+    productIndexes.set(catalog, index)
+  }
+  return [...new Set(ids)]
+    .flatMap((id) => index.get(id) ?? [])
+    .sort((a, b) => a.order - b.order)
+    .map(({ product }) => product)
+}
 const fields = new Set([
   'manufacturer',
   'vendor',
@@ -199,7 +220,8 @@ export const createCatalogMatcher = (source: Catalog, revision: string) => {
     ]),
   )
   assert.equal(new Set(identities).size, identities.length, 'Duplicate catalog product identity')
-  const products = source.devices.map((product) => {
+  const products = new Map<string, (CatalogProduct & { match: ReturnType<typeof compile> })[]>()
+  for (const product of source.devices) {
     assert(
       manufacturers.some(({ id }) => id === product.manufacturer_id),
       'Unknown catalog manufacturer',
@@ -246,8 +268,10 @@ export const createCatalogMatcher = (source: Catalog, revision: string) => {
       match({ manufacturer: manufacturer.data.name }) === undefined,
       'Product rules require product identity',
     )
-    return { ...product, match }
-  })
+    const manufacturerProducts = products.get(product.manufacturer_id) ?? []
+    manufacturerProducts.push({ ...product, match })
+    products.set(product.manufacturer_id, manufacturerProducts)
+  }
   return (asset: Record<string, unknown>): MetadataMatch => {
     const record = observedMetadata(asset)
     const makers = manufacturers.filter(({ match }) => match(record) !== undefined)
@@ -273,8 +297,7 @@ export const createCatalogMatcher = (source: Catalog, revision: string) => {
           software_version: version.version_kind === 'software' ? version.version : undefined,
         }))
       : [record]
-    for (const product of products) {
-      if (product.manufacturer_id !== makers[0].id) continue
+    for (const product of products.get(makers[0].id) ?? []) {
       const evidence = records
         .map((input) => product.match(input))
         .find((item) => item !== undefined)

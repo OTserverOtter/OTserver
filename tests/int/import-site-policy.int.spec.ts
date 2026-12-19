@@ -2,7 +2,7 @@ import config from '@/payload.config'
 import { randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import path from 'node:path'
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import {
   createLocalReq,
   createPayloadRequest,
@@ -185,6 +185,77 @@ afterAll(async () => {
 })
 
 describe('site-type import restrictions', () => {
+  it('reads the exact site policy once per idle poll and refreshes it on the next poll', async () => {
+    const enrollment = await (
+      await createOtterScanner(
+        await request('/otter/v1/scanners', jwt, {
+          name: 'Passive policy scanner',
+          site: child.id,
+        }),
+      )
+    ).json()
+    scanners.push(enrollment.scanner.id)
+    const enrolled = await (
+      await enrollOtter(
+        await request('/otter/v1/enroll', '', { token: enrollment.enrollmentToken }),
+      )
+    ).json()
+    const machine = `Otter ${enrolled.credential}`
+    await payload.create({
+      collection: 'otter-profiles',
+      data: {
+        name: 'Passive policy configuration',
+        site: child.id,
+        scanner: enrollment.scanner.id,
+        configuration: { targets: ['192.0.2.0/24'], interface: 'eth0', passiveEnabled: true },
+      },
+      overrideAccess: false,
+      user: operator,
+    })
+    const report = {
+      capabilities: ['passive-v1'],
+      interfaces: ['eth0'],
+      networkAdapters: [
+        {
+          name: 'eth0',
+          friendlyName: 'eth0',
+          description: 'Adapter',
+          macAddress: '02:00:00:12:34:57',
+          ipAddresses: ['192.0.2.2'],
+        },
+      ],
+    }
+    const spy = vi.spyOn(payload, 'findByID')
+    try {
+      const first = await (await pollOtter(await request('/otter/v1/poll', machine, report))).json()
+      expect(first).toMatchObject({ action: 'idle', passive: { interface: 'eth0' } })
+      expect(
+        spy.mock.calls.filter(
+          ([args]) => args.collection === 'sites' && args.select && 'type' in args.select,
+        ),
+      ).toHaveLength(1)
+      expect(
+        spy.mock.calls.filter(
+          ([args]) =>
+            args.collection === 'site-types' && args.select && 'blockImports' in args.select,
+        ),
+      ).toHaveLength(1)
+      await setBlocked(true)
+      spy.mockClear()
+      const second = await (await pollOtter(await request('/otter/v1/poll', machine, {}))).json()
+      expect(second).toEqual(expect.not.objectContaining({ passive: expect.anything() }))
+      expect(
+        spy.mock.calls.filter(
+          ([args]) =>
+            args.collection === 'site-types' && args.select && 'blockImports' in args.select,
+        ),
+      ).toHaveLength(1)
+    } finally {
+      spy.mockRestore()
+      await setBlocked(false)
+    }
+  })
+
   it('offers only importable writable sites for scanner enrollment', async () => {
     const overview = await (await otterOverview(await request('/otter/v1/overview'))).json()
     expect(overview.writableSites).toEqual([{ id: child.id, name: child.path || child.name }])

@@ -7,6 +7,7 @@ import { formatDateTime, statusLabels } from '@/components/labels'
 import type { User } from '@/payload-types'
 import { authenticatedAdminUser } from '@/integrations/payload/adminUser'
 import { inventoryQualitySummary } from '@/application/inventoryQuality'
+import { dashboardAggregate } from '@/application/dashboardCache'
 
 import './index.scss'
 
@@ -20,21 +21,21 @@ const BeforeDashboard = async ({
 }) => {
   const user = await authenticatedAdminUser(payload)
   const admin = payload.config.routes.admin
-  const [total, online, offline, sites, recent, quality] = await Promise.all([
-    payload.count({ collection: 'assets', overrideAccess: false, user }),
-    payload.count({
-      collection: 'assets',
-      overrideAccess: false,
-      user,
-      where: { status: { equals: 'online' } },
+  const [[total, online, offline, sites, quality], recent] = await Promise.all([
+    dashboardAggregate({ payload, user }, 'dashboard', (req) => {
+      const access = { overrideAccess: false, ...(req ? { req } : { user }) }
+      return Promise.all([
+        payload.count({ collection: 'assets', ...access }),
+        payload.count({ collection: 'assets', ...access, where: { status: { equals: 'online' } } }),
+        payload.count({
+          collection: 'assets',
+          ...access,
+          where: { status: { equals: 'offline' } },
+        }),
+        payload.count({ collection: 'sites', ...access }),
+        inventoryQualitySummary({ payload, user, req }),
+      ])
     }),
-    payload.count({
-      collection: 'assets',
-      overrideAccess: false,
-      user,
-      where: { status: { equals: 'offline' } },
-    }),
-    payload.count({ collection: 'sites', overrideAccess: false, user }),
     payload.find({
       collection: 'assets',
       limit: 6,
@@ -49,7 +50,6 @@ const BeforeDashboard = async ({
       sort: '-updatedAt',
       user,
     }),
-    inventoryQualitySummary({ payload, user }),
   ])
 
   const metrics = [

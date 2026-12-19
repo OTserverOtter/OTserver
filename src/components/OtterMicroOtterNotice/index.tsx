@@ -189,7 +189,7 @@ const OtterMicroOtterNotice: UIFieldClientComponent = () => {
                       ? 'Error'
                       : 'Not initialized'}
               </strong>
-              . When no custom mTLS credential is stored below, runs automatically use the
+              . When no custom mTLS credential is stored on the Credentials tab, runs use the
               scanner&apos;s generated ML-DSA-65 client certificate.
             </p>
             <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>

@@ -421,29 +421,44 @@ describe('asset tags', () => {
     const asset = {
       id: 'asset-1',
       vendor: 'Example',
-      manualTags: [],
+      manualTags: ['manual'],
       automaticTags: [],
       tags: [],
       tagNames: [],
     }
-    const find = vi.fn(async ({ collection, page }: { collection: string; page?: number }) => {
-      if (collection === 'tags') return { docs: [tag] }
-      if (collection === 'assets' && page === 1) return { docs: [asset], hasNextPage: true }
-      if (collection === 'assets') return { docs: [], hasNextPage: false }
+    const find = vi.fn(async ({ collection, where }: { collection: string; where?: unknown }) => {
+      if (collection === 'tags')
+        return { docs: [tag, { id: 'manual', name: 'Manual', manual: true }] }
+      if (collection === 'assets' && !where)
+        return {
+          docs: Array.from({ length: 100 }, (_, index) => ({
+            ...asset,
+            id: `asset-${String(index).padStart(3, '0')}`,
+          })),
+        }
+      if (collection === 'assets') return { docs: [asset] }
       return { docs: [] }
     })
     const update = vi.fn()
     const req = { context: {}, payload: { find, update } }
 
-    await expect(reapplyAssetTags(req as never)).resolves.toEqual({ scanned: 1, updated: 1 })
+    await expect(reapplyAssetTags(req as never)).resolves.toEqual({ scanned: 101, updated: 101 })
     expect(update).toHaveBeenCalledWith(
       expect.objectContaining({
         collection: 'assets',
         id: 'asset-1',
-        data: expect.objectContaining({ automaticTags: ['automatic'] }),
+        data: expect.objectContaining({ automaticTags: ['automatic'], manualTags: ['manual'] }),
       }),
     )
-    expect(find).toHaveBeenCalledWith(expect.objectContaining({ collection: 'assets', page: 2 }))
+    expect(find).toHaveBeenCalledWith(
+      expect.objectContaining({
+        collection: 'assets',
+        limit: 100,
+        pagination: false,
+        sort: 'id',
+        where: { id: { greater_than: 'asset-099' } },
+      }),
+    )
   })
 
   it('does not schedule duplicate tag-reapply jobs while one is pending or recent', async () => {

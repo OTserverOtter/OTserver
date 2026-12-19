@@ -28,6 +28,7 @@ import {
 } from '../identity/reconcile'
 import { scopedKey } from '../identity/keys'
 import { withRequestContext } from '../integrations/payload/context'
+import { activeCatalog } from '../metadata/runtime'
 import { assertSiteAllowsImports } from './importSites'
 
 const parsers = {
@@ -277,6 +278,11 @@ const processImportInContext = async ({
       let resolved: Asset
 
       phase = 'write-asset'
+      if ((!current || merged.changed) && !req.context.deviceMetadataCatalog) {
+        // Nested reads can replace req.context before the lookup resolves.
+        const catalog = await activeCatalog(req.payload, req)
+        req.context.deviceMetadataCatalog = catalog
+      }
       if (current && merged.changed) {
         resolved = await req.payload.update({
           collection: 'assets',
@@ -539,6 +545,14 @@ export const processImport = async (
       assetImport: true,
       importWrite: true,
       identityImportSource: input.doc.source,
+      importReuse: true,
+      importCustomFieldTypes: undefined,
+      importDefaultAssetClasses: new Map(),
+      deviceMetadataCatalog: undefined,
+      deviceMetadataLastMatch: undefined,
+      assetTagRuntime: undefined,
+      assetClassRuleMatchers: undefined,
+      assetClassRuleClasses: undefined,
     },
     () => processImportInContext(input),
   )

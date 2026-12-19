@@ -1374,19 +1374,29 @@ describe('asset CRUD', () => {
       })
       siteID = site.id
 
-      const imported = await payload.create({
-        collection: 'asset-imports',
-        data: { site: siteID, source: 'nmap', sourceVersion: 'unknown', status: 'pending' },
-        file: {
-          data: file,
-          mimetype: 'application/xml',
-          name: `nmap-fixture-${randomUUID()}.xml`,
-          size: file.length,
-        },
-        overrideAccess: false,
-        user,
-      })
+      const reads = vi.spyOn(payload, 'find')
+      let catalogReads = 0
+      const imported = await payload
+        .create({
+          collection: 'asset-imports',
+          data: { site: siteID, source: 'nmap', sourceVersion: 'unknown', status: 'pending' },
+          file: {
+            data: file,
+            mimetype: 'application/xml',
+            name: `nmap-fixture-${randomUUID()}.xml`,
+            size: file.length,
+          },
+          overrideAccess: false,
+          user,
+        })
+        .finally(() => {
+          catalogReads = reads.mock.calls.filter(
+            ([args]) => args.collection === 'device-catalog',
+          ).length
+          reads.mockRestore()
+        })
       importID = imported.id
+      expect(catalogReads).toBe(1)
 
       expect(imported).toMatchObject({
         createdAssets: 7,

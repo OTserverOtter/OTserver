@@ -44,6 +44,7 @@ export const getSiteAndDescendantIDs = async (
       overrideAccess: true,
       pagination: false,
       req,
+      select: { parent: true },
       where: { parent: { in: parentIDs } },
     })
     parentIDs = []
@@ -83,7 +84,9 @@ export const getAuthorization = async (req: PayloadRequest): Promise<Authorizati
       depth: 0,
       limit: 1,
       overrideAccess: true,
+      pagination: false,
       req,
+      select: { approveChanges: true, isAdmin: true, otterConfig: true, permissions: true },
       where: { id: { equals: roleID } },
     })
     const role = roles.docs[0]
@@ -105,8 +108,15 @@ export const getAuthorization = async (req: PayloadRequest): Promise<Authorizati
       if (permission.access === 'read-write') writableRoots.add(String(siteID))
     }
 
-    const readableSiteIDs = await getSiteAndDescendantIDs([...readableRoots], req)
-    const writableSiteIDs = await getSiteAndDescendantIDs([...writableRoots], req)
+    const readRoots = [...readableRoots]
+    const writeRoots = [...writableRoots]
+    const readableSiteIDs = await getSiteAndDescendantIDs(readRoots, req)
+    const sameRoots =
+      readRoots.length === writeRoots.length &&
+      readRoots.every((id, index) => id === writeRoots[index])
+    const writableSiteIDs = sameRoots
+      ? [...readableSiteIDs]
+      : await getSiteAndDescendantIDs(writeRoots, req)
     return {
       canApproveChanges: Boolean(role.approveChanges),
       canConfigureOtter: Boolean(role.otterConfig),

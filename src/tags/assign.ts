@@ -8,7 +8,7 @@ import { isDeepStrictEqual } from 'node:util'
 
 import { relationshipID } from '../access/authorization'
 import { activeCatalog } from '../metadata/runtime'
-import type { CatalogProduct } from '../metadata/catalog'
+import { catalogProductsByID } from '../metadata/catalog'
 import {
   matchesTagRules,
   tagRuleUsesVulnerabilities,
@@ -91,9 +91,7 @@ const connectedProducts = (asset: Record<string, unknown>, runtime: TagRuntime) 
       return typeof id === 'string' ? [id] : []
     }),
   )
-  return runtime.catalog.catalog.devices.filter((product) =>
-    ids.has(product.id),
-  ) as CatalogProduct[]
+  return ids.size ? catalogProductsByID(runtime.catalog.catalog, ids) : []
 }
 
 const confirmedRecords = (reviews: ConfirmedMatch[]) =>
@@ -261,7 +259,7 @@ export const reapplyAssetTags = async (req: PayloadRequest) => {
   const usesVulnerabilities = runtime.tags.some(
     (tag) => tag.manual !== true && tagRuleUsesVulnerabilities(tag.rules),
   )
-  let page = 1
+  let after: string | undefined
   let scanned = 0
   let updated = 0
   for (;;) {
@@ -270,9 +268,10 @@ export const reapplyAssetTags = async (req: PayloadRequest) => {
       depth: 0,
       limit: 100,
       overrideAccess: true,
-      page,
+      pagination: false,
       req,
       sort: 'id',
+      ...(after ? { where: { id: { greater_than: after } } } : {}),
     })
     scanned += assets.docs.length
     const assetIDs = assets.docs.map(({ id }) => String(id))
@@ -294,8 +293,8 @@ export const reapplyAssetTags = async (req: PayloadRequest) => {
       })
       updated++
     }
-    if (!assets.hasNextPage) break
-    page++
+    if (assets.docs.length < 100) break
+    after = assets.docs.at(-1)!.id
   }
   return { scanned, updated }
 }

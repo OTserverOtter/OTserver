@@ -673,7 +673,9 @@ const OtterCredentialsField: UIFieldClientComponent = ({ readOnly }) => {
                       Enter a new password or client certificate/private key pair. Stored secrets
                       cannot be recovered.
                     </p>
-                  ) : null}
+                  ) : (
+                    <p>Add a password or client certificate for each agent setup you use.</p>
+                  )}
                   {microOtter.map((entry, index) => (
                     <div className="otter-credentials__entry" key={index}>
                       <label className="otter-credentials__field">

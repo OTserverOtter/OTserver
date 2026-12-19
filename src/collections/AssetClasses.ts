@@ -223,31 +223,39 @@ type DefaultAssetClassKey = (typeof defaultAssetClasses)[number]['key']
 
 export const ensureAssetClass = async (payload: Payload, key: string, req?: PayloadRequest) => {
   const definition = classByKey.get(key as DefaultAssetClassKey) || classByKey.get('other')!
-  const seed = seedClass(definition.key)
-  const existing = await payload.find({
-    collection: 'asset-classes',
-    depth: 0,
-    limit: 1,
-    overrideAccess: true,
-    pagination: false,
-    req,
-    where: { legacyKey: { equals: definition.key } },
-  })
-  if (existing.docs[0]) return existing.docs[0]
+  const cache = req?.context.importDefaultAssetClasses as
+    Map<string, Promise<AssetClass>> | undefined
+  const cached = cache?.get(definition.key)
+  if (cached) return cached
+  const lookup = (async () => {
+    const seed = seedClass(definition.key)
+    const existing = await payload.find({
+      collection: 'asset-classes',
+      depth: 0,
+      limit: 1,
+      overrideAccess: true,
+      pagination: false,
+      req,
+      where: { legacyKey: { equals: definition.key } },
+    })
+    if (existing.docs[0]) return existing.docs[0]
 
-  return payload.create({
-    collection: 'asset-classes',
-    context: { assetClassRuleSeed: true },
-    data: {
-      assignmentPriority: seed?.priority ?? 100,
-      assignmentRules: seed?.rules,
-      legacyKey: definition.key,
-      name: definition.name,
-      ruleSeedVersion: ruleSeed.version,
-    },
-    overrideAccess: true,
-    req,
-  })
+    return payload.create({
+      collection: 'asset-classes',
+      context: { assetClassRuleSeed: true },
+      data: {
+        assignmentPriority: seed?.priority ?? 100,
+        assignmentRules: seed?.rules,
+        legacyKey: definition.key,
+        name: definition.name,
+        ruleSeedVersion: ruleSeed.version,
+      },
+      overrideAccess: true,
+      req,
+    })
+  })()
+  cache?.set(definition.key, lookup)
+  return lookup
 }
 
 export const initializeAssetClasses = async (payload: Payload) => {
@@ -378,7 +386,7 @@ export const reapplyAssetClassRules = async (req: PayloadRequest) => {
   const fallback = await ensureAssetClass(req.payload, 'other', req)
   delete req.context.assetClassRuleMatchers
   delete req.context.assetClassRuleClasses
-  let page = 1
+  let after: string | undefined
   let scanned = 0
   let updated = 0
   let matchedCount = 0
@@ -390,7 +398,7 @@ export const reapplyAssetClassRules = async (req: PayloadRequest) => {
       depth: 0,
       limit: 100,
       overrideAccess: true,
-      page,
+      pagination: false,
       req,
       select: {
         assetClass: true,
@@ -417,6 +425,7 @@ export const reapplyAssetClassRules = async (req: PayloadRequest) => {
         vendor: true,
       },
       sort: 'id',
+      ...(after ? { where: { id: { greater_than: after } } } : {}),
     })
     scanned += assets.docs.length
 
@@ -470,8 +479,8 @@ export const reapplyAssetClassRules = async (req: PayloadRequest) => {
       updated++
     }
 
-    if (!assets.hasNextPage) break
-    page++
+    if (assets.docs.length < 100) break
+    after = assets.docs.at(-1)!.id
   }
 
   return {

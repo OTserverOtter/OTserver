@@ -52,7 +52,7 @@ describe('asset-class rule jobs', () => {
   it('pages through assets without rewriting human or current assignments', async () => {
     const update = vi.fn()
     const payload = {
-      find: vi.fn(async ({ collection, page, where }) => {
+      find: vi.fn(async ({ collection, where }) => {
         if (collection === 'asset-classes') {
           if (where?.legacyKey) return { docs: [{ id: 'other' }] }
           return {
@@ -64,7 +64,7 @@ describe('asset-class rule jobs', () => {
             ],
           }
         }
-        if (page === 1)
+        if (!where)
           return {
             docs: [
               {
@@ -85,8 +85,13 @@ describe('asset-class rule jobs', () => {
                 model: 'Drive',
                 vendor: 'Acme',
               },
+              ...Array.from({ length: 98 }, (_, index) => ({
+                assetClass: 'other',
+                fieldProvenance: { assetClass: { quality: 'human', source: 'human' } },
+                id: `human-${String(index).padStart(3, '0')}`,
+                metadataMatch: matchDeviceMetadata({}),
+              })),
             ],
-            hasNextPage: true,
           }
         return {
           docs: [
@@ -96,7 +101,6 @@ describe('asset-class rule jobs', () => {
               id: 'fallback',
             },
           ],
-          hasNextPage: false,
         }
       }),
       update,
@@ -104,13 +108,22 @@ describe('asset-class rule jobs', () => {
 
     await expect(reapplyAssetClassRules({ context: {}, payload } as never)).resolves.toEqual({
       catalogRevision: matchDeviceMetadata({}).catalogRevision,
-      scanned: 3,
+      scanned: 101,
       updated: 1,
       matched: 0,
       ambiguous: 0,
-      unchanged: 2,
+      unchanged: 100,
     })
     expect(update).toHaveBeenCalledTimes(1)
+    expect(payload.find).toHaveBeenCalledWith(
+      expect.objectContaining({
+        collection: 'assets',
+        limit: 100,
+        pagination: false,
+        sort: 'id',
+        where: { id: { greater_than: 'human-097' } },
+      }),
+    )
     expect(update).toHaveBeenCalledWith(
       expect.objectContaining({
         data: {

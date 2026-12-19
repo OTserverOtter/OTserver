@@ -176,8 +176,18 @@ export const resolvePassivePolicy = async (
 ): Promise<PassivePolicy | undefined> => {
   const capabilities = scanner.capabilities
   if (!Array.isArray(capabilities) || !capabilities.includes(PASSIVE_CAPABILITY)) return undefined
+  if (!idOf(scanner.site) || (await siteBlocksImports(scanner.site, req))) return undefined
+  return resolveAllowedPassivePolicy(req, scanner)
+}
+
+const resolveAllowedPassivePolicy = async (
+  req: PayloadRequest,
+  scanner: OtterScanner,
+): Promise<PassivePolicy | undefined> => {
+  const capabilities = scanner.capabilities
+  if (!Array.isArray(capabilities) || !capabilities.includes(PASSIVE_CAPABILITY)) return undefined
   const siteID = idOf(scanner.site)
-  if (!siteID || (await siteBlocksImports(scanner.site, req))) return undefined
+  if (!siteID) return undefined
   const profiles = await req.payload.find({
     collection: 'otter-profiles',
     depth: 0,
@@ -288,15 +298,28 @@ export const resolvePassivePolicy = async (
   }
 }
 
-export const passiveIdleResponse = async (req: PayloadRequest, scanner: OtterScanner) => {
+const passiveIdleResponse = async (
+  req: PayloadRequest,
+  scanner: OtterScanner,
+  blocked: boolean,
+) => {
   const idle = { action: 'idle' as const, retryAfterSeconds: 30 }
   try {
-    const policy = await resolvePassivePolicy(req, scanner)
+    const policy = blocked ? undefined : await resolveAllowedPassivePolicy(req, scanner)
     return policy ? { ...idle, passive: policy } : idle
   } catch {
     // Passive capture is an idle-time extra; any resolution failure stops capture.
     return idle
   }
+}
+
+export const withPollSitePolicy = async <T>(
+  req: PayloadRequest,
+  scanner: OtterScanner,
+  run: (blocked: boolean, passiveIdle: () => ReturnType<typeof passiveIdleResponse>) => Promise<T>,
+): Promise<T> => {
+  const blocked = await siteBlocksImports(scanner.site, req)
+  return run(blocked, () => passiveIdleResponse(req, scanner, blocked))
 }
 
 const protocolAllowed = (protocol: string, policy: PassivePolicy): boolean => {

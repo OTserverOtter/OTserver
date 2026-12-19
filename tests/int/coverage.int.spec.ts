@@ -150,6 +150,44 @@ describe('site authorization', () => {
     expect(req.payload.find).toHaveBeenCalledTimes(7)
   })
 
+  it('reuses ordered write roots and limits authorization query work', async () => {
+    const req = request({
+      permissions: [
+        { access: 'read-write', site: 'plant' },
+        { access: 'read-write', site: 'archive' },
+      ],
+    })
+    const authorization = await getAuthorization(req as never)
+    expect(authorization.readableSiteIDs).toEqual(['plant', 'archive', 'line'])
+    expect(authorization.writableSiteIDs).toEqual(['plant', 'archive', 'line'])
+    expect(authorization.writableSiteIDs).not.toBe(authorization.readableSiteIDs)
+    expect(req.payload.find).toHaveBeenCalledTimes(3)
+    expect(req.payload.find.mock.calls[0][0]).toMatchObject({
+      pagination: false,
+      select: { approveChanges: true, isAdmin: true, otterConfig: true, permissions: true },
+    })
+    expect(req.payload.find.mock.calls[1][0]).toMatchObject({
+      pagination: false,
+      select: { parent: true },
+    })
+    await getAuthorization(req as never)
+    expect(req.payload.find).toHaveBeenCalledTimes(3)
+  })
+
+  it('preserves independent traversal order for mixed rights and reordered equal roots', async () => {
+    const req = request({
+      permissions: [
+        { access: 'read', site: 'archive' },
+        { access: 'read-write', site: 'plant' },
+        { access: 'read-write', site: 'archive' },
+      ],
+    })
+    const authorization = await getAuthorization(req as never)
+    expect(authorization.readableSiteIDs).toEqual(['archive', 'plant', 'line'])
+    expect(authorization.writableSiteIDs).toEqual(['plant', 'archive', 'line'])
+    expect(req.payload.find).toHaveBeenCalledTimes(5)
+  })
+
   it('handles anonymous, missing-role, and admin access', async () => {
     expect(await getAuthorization(request() as never)).toEqual({
       canApproveChanges: false,
