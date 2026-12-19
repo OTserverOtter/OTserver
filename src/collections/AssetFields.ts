@@ -16,14 +16,17 @@ export type AssetFieldDefinition = {
 
 export const cleanCustomFieldValues = (
   value: unknown,
-  definitions: AssetFieldDefinition[],
+  definitions: AssetFieldDefinition[] | Map<string, AssetFieldDefinition['type']>,
 ): Record<string, boolean | number | string> => {
   if (value === null || value === undefined) return {}
   if (typeof value !== 'object' || Array.isArray(value)) {
     throw new APIError('Custom fields must be an object.', 400)
   }
 
-  const fields = new Map(definitions.map((field) => [String(field.id), field.type]))
+  const fields =
+    definitions instanceof Map
+      ? definitions
+      : new Map(definitions.map((field) => [String(field.id), field.type]))
   const cleaned: Record<string, boolean | number | string> = {}
 
   for (const [id, fieldValue] of Object.entries(value)) {
@@ -48,17 +51,24 @@ export const cleanCustomFieldValues = (
 }
 
 export const sanitizeCustomFieldValues: CollectionBeforeChangeHook = async ({ data, req }) => {
+  let fields: Promise<Map<string, AssetFieldDefinition['type']>> | undefined
   for (const name of ['customFields', 'customFieldOverrides'] as const) {
     if (!Object.hasOwn(data, name)) continue
 
-    const definitions = await req.payload.find({
-      collection: 'asset-fields',
-      depth: 0,
-      overrideAccess: true,
-      pagination: false,
-      req,
-    })
-    data[name] = cleanCustomFieldValues(data[name], definitions.docs)
+    fields ||=
+      (req.context?.importCustomFieldTypes as typeof fields) ||
+      req.payload
+        .find({
+          collection: 'asset-fields',
+          depth: 0,
+          overrideAccess: true,
+          pagination: false,
+          req,
+          select: { type: true },
+        })
+        .then(({ docs }) => new Map(docs.map((field) => [String(field.id), field.type])))
+    if (req.context?.importReuse) req.context.importCustomFieldTypes = fields
+    data[name] = cleanCustomFieldValues(data[name], await fields)
   }
   return data
 }

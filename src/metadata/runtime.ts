@@ -1,7 +1,13 @@
 import { APIError, type Payload, type PayloadRequest } from 'payload'
 import { createHash } from 'node:crypto'
 import { safeFailure } from '../jobs/errors'
-import { emptyCatalog, createCatalogMatcher, type Catalog } from './catalog'
+import {
+  emptyCatalog,
+  createCatalogMatcher,
+  observedMetadata,
+  type Catalog,
+  type MetadataMatch,
+} from './catalog'
 
 export const catalogRevision = (data: Catalog) =>
   createHash('sha256').update(JSON.stringify(data)).digest('hex')
@@ -71,4 +77,27 @@ export const matchAssetMetadata = async (
   payload: Payload,
   asset: Record<string, unknown>,
   req?: PayloadRequest,
-) => (await activeCatalog(payload, req)).match(asset)
+) => {
+  const active = await activeCatalog(payload, req)
+  // For small catalogs a fresh match costs less than isolating cached evidence.
+  if (!req || active.catalog.devices.length < 64) return active.match(asset)
+  const values = Object.values(observedMetadata(asset))
+  if (
+    values.some(
+      (value) =>
+        value != null &&
+        (Array.isArray(value)
+          ? value.length > 32 || value.some((item) => typeof item !== 'string' || item.length > 512)
+          : typeof value !== 'string' || value.length > 512),
+    )
+  )
+    return active.match(asset)
+  const key = JSON.stringify(values)
+  const previous = req.context.deviceMetadataLastMatch as
+    { active: ActiveCatalog; key: string; result: MetadataMatch } | undefined
+  if (previous?.active === active && previous.key === key) return structuredClone(previous.result)
+  const result = active.match(asset)
+  if (result.products.length > 32 || result.manufacturerIDs.length > 32) return result
+  req.context.deviceMetadataLastMatch = { active, key, result: structuredClone(result) }
+  return result
+}

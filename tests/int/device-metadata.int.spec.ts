@@ -183,6 +183,23 @@ describe('device metadata', () => {
     ).toBe(true)
   })
 
+  it('preserves product order and evidence across interleaved manufacturers', () => {
+    const data = structuredClone(catalog)
+    data.devices.push({
+      ...structuredClone(robot),
+      id: 'second-robot',
+      data: { ...robot.data, part_number: 'P1' },
+    })
+    const match = createCatalogMatcher(data, 'test')
+    const result = match(facts)
+    expect(result.products.map(({ id }) => id)).toEqual([robot.id, 'second-robot'])
+    expect(result.products[1].evidence).toEqual(result.products[0].evidence)
+    expect(match({ vendor: 'Siemens', model: 'ACTIVE Shuttle' }).products).toEqual([])
+
+    data.devices[1].rules = { field: 'model', operator: 'invalid', value: 'S7-1500' }
+    expect(() => createCatalogMatcher(data, 'test')).toThrow('Invalid catalog operator')
+  })
+
   it('detects conflicting groups and rejects malformed or unsafe catalogs', () => {
     const data = source()
     data.devices.push({

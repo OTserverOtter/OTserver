@@ -429,9 +429,30 @@ describe('Otter management controller', () => {
           overrideAccess: true,
         })
       await setQueue(true)
-      const poll = await pollOtter(
-        await request('/otter/v1/poll', { body: {}, token: `Otter ${credential}` }),
-      )
+      const findSpy = vi.spyOn(payload, 'find')
+      let poll: Response
+      try {
+        poll = await pollOtter(
+          await request('/otter/v1/poll', { body: {}, token: `Otter ${credential}` }),
+        )
+        expect(
+          findSpy.mock.calls.filter(([args]) => args.collection === 'otter-updates'),
+        ).toHaveLength(1)
+        for (const [collection, limit] of [
+          ['otter-updates', 1],
+          ['otter-schedules', 100],
+          ['otter-runs', 1],
+        ] as const) {
+          expect(
+            findSpy.mock.calls.some(
+              ([args]) =>
+                args.collection === collection && args.pagination === false && args.limit === limit,
+            ),
+          ).toBe(true)
+        }
+      } finally {
+        findSpy.mockRestore()
+      }
       const { passive: policy } = (await poll.json()) as { passive: PassivePolicy }
       const captureTime = Date.now() - 30_000
       const makeBatch = (vlan: number, offset: number): PassiveBatch => {

@@ -23,8 +23,8 @@ import { default as default_57e1d02951085b75686de79503992134 } from '@/component
 import { default as default_d2eff891bab6ced06a1d8428d5433c5a } from '@/components/OtterReleaseActions'
 import { default as default_1cf71388346ca687235889e34b2c8889 } from '@/components/OtterInterfaceField'
 import { default as default_e023e10400ae6694d14823409797e2d0 } from '@/components/OtterMicroOtterNotice'
-import { default as default_75fff05379f2361cc5722c257b69b4b9 } from '@/components/OtterManagedSettingsField'
 import { default as default_d5e71aff688bb616206a98b246bfeca0 } from '@/components/OtterCredentialsField'
+import { default as default_75fff05379f2361cc5722c257b69b4b9 } from '@/components/OtterManagedSettingsField'
 import { default as default_53c4313c6188db5f3959fbb0619f45a8 } from '@/components/DeviceCatalogTables'
 import { default as default_b592229da68d7e936626a45ff13c95fc } from '@/components/DeviceCatalogImporter'
 import { default as default_f508ae1f898cb663ee56d6eff90b66ad } from '@/components/VulnerabilityFeedActions'
@@ -74,8 +74,8 @@ export const importMap = {
   '@/components/OtterReleaseActions#default': default_d2eff891bab6ced06a1d8428d5433c5a,
   '@/components/OtterInterfaceField#default': default_1cf71388346ca687235889e34b2c8889,
   '@/components/OtterMicroOtterNotice#default': default_e023e10400ae6694d14823409797e2d0,
-  '@/components/OtterManagedSettingsField#default': default_75fff05379f2361cc5722c257b69b4b9,
   '@/components/OtterCredentialsField#default': default_d5e71aff688bb616206a98b246bfeca0,
+  '@/components/OtterManagedSettingsField#default': default_75fff05379f2361cc5722c257b69b4b9,
   '@/components/DeviceCatalogTables#default': default_53c4313c6188db5f3959fbb0619f45a8,
   '@/components/DeviceCatalogImporter#default': default_b592229da68d7e936626a45ff13c95fc,
   '@/components/VulnerabilityFeedActions#default': default_f508ae1f898cb663ee56d6eff90b66ad,

@@ -101,7 +101,96 @@ describe('inventory quality pagination', () => {
     })
   })
 
-  it('caches the summary per user and expires it', async () => {
+  it('uses narrow summary reads without changing complete rows or quality statuses', async () => {
+    const docs: Record<string, Record<string, unknown>[]> = {
+      'asset-fields': [
+        { id: 'f1', inventoryEquivalent: 'model' },
+        { id: 'f2', inventoryEquivalent: 'model' },
+      ],
+      'tag-groups': [],
+      assets: [
+        {
+          id: 'asset',
+          site: 'site',
+          name: 'Full asset',
+          hostname: 'host',
+          customFields: { f1: 'one', f2: 'two' },
+          inventoryNotApplicable: [{ field: 'macAddress', reason: 'No adapter' }],
+        },
+      ],
+      'service-bindings': [{ id: 'service', asset: 'asset', port: 443, protocol: 'https' }],
+      'virtual-systems': [
+        { id: 'virtual', site: 'site', name: 'Full virtual', services: [{ port: 22 }] },
+      ],
+    }
+    const find = vi.fn(
+      async (args: {
+        collection: string
+        select?: Record<string, boolean>
+        overrideAccess?: boolean
+      }) => ({
+        docs: (docs[args.collection] || []).map((doc) =>
+          args.select
+            ? Object.fromEntries(
+                Object.entries(doc).filter(([key]) => key === 'id' || args.select?.[key]),
+              )
+            : doc,
+        ),
+      }),
+    )
+    const payload = { find } as never
+    const rows = []
+    for await (const row of inventoryQualityRows({ payload })) rows.push(row)
+    expect(rows[0]).toMatchObject({
+      asset: { name: 'Full asset' },
+      services: [{ port: 443, protocol: 'https' }],
+      statuses: {
+        hostname: 'recorded',
+        macAddress: 'not-applicable',
+        model: 'conflict',
+        vendor: 'missing',
+        services: 'recorded',
+      },
+    })
+    expect(rows[1]).toMatchObject({ asset: { name: 'Full virtual' }, services: [{ port: 22 }] })
+    find.mockClear()
+    const summary = await inventoryQualitySummary({
+      payload,
+      user: { id: 'narrow-summary' } as never,
+    })
+    expect(summary.assets).toBe(2)
+    expect(summary.documented).toBe(
+      rows.reduce(
+        (count, row) =>
+          count +
+          Object.values(row.statuses).filter(
+            (status) => status === 'recorded' || status === 'not-applicable',
+          ).length,
+        0,
+      ),
+    )
+    for (const [field, count] of Object.entries(summary.unresolved))
+      expect(count).toBe(
+        rows.filter(
+          (row) =>
+            !['recorded', 'not-applicable'].includes(
+              row.statuses[field as keyof typeof row.statuses],
+            ),
+        ).length,
+      )
+    expect(
+      find.mock.calls.find(([args]) => args.collection === 'service-bindings')?.[0].select,
+    ).toEqual({ asset: true })
+    expect(
+      find.mock.calls.find(([args]) => args.collection === 'assets')?.[0].select,
+    ).not.toHaveProperty('name')
+    expect(
+      find.mock.calls.find(([args]) => args.collection === 'virtual-systems')?.[0].select,
+    ).not.toHaveProperty('name')
+    expect(find.mock.calls.every(([args]) => args.overrideAccess === false)).toBe(true)
+  })
+
+  it('does not cache summaries for unverified principals', async () => {
     vi.useFakeTimers()
     try {
       const payload = { find: vi.fn(async () => ({ docs: [] })) }
@@ -110,7 +199,7 @@ describe('inventory quality pagination', () => {
       const scans = payload.find.mock.calls.length
       expect(scans).toBeGreaterThan(0)
       await inventoryQualitySummary({ payload: payload as never, user })
-      expect(payload.find.mock.calls.length).toBe(scans)
+      expect(payload.find.mock.calls.length).toBe(scans * 2)
       await inventoryQualitySummary({
         payload: payload as never,
         user: { id: 'summary-cache-other' } as never,

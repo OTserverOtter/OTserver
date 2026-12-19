@@ -107,6 +107,11 @@ Open <http://localhost:3000/admin> and create the first administrator account.
 The named volumes retain the database and uploaded import files.
 For a pinned deployment, replace `latest` with an exact release tag (`X.Y.Z`).
 
+![OTserver Deployment Architecture Overview](OTserver%20Deployment%20Architecture%20Overview.png)
+
+- **Otter scanners**: [OTserver Otter](https://github.com/OTserverOtter/OTserver-otter)
+- **Micro-Otter inventory client**: [OTserver Micro-Otter](https://github.com/OTserverOtter/OTserver-micro-otter)
+
 MCP is off by default. An administrator can enable it under **Settings > Application settings >
 Enable MCP access**, then create a record under **Settings > MCP keys** for a selected user. Save the
 record before generating its API key on the edit page. Asset/site searches and read tools are

@@ -6,6 +6,7 @@ import { getPayload, type Payload } from 'payload'
 
 import { ensureAssetClass } from '../../src/collections/AssetClasses'
 import { loadAssetPanel } from '../../src/application/assetPanel'
+import { inventoryQualitySummary } from '../../src/application/inventoryQuality'
 import SiteTreeView from '../../src/components/SiteTreeView'
 import BeforeDashboard from '../../src/components/BeforeDashboard'
 import { renderToStaticMarkup } from 'react-dom/server'
@@ -165,6 +166,7 @@ describe('asset panel read interface', () => {
       )
       expect(dashboardHTML).toContain('Panel asset')
       expect(dashboardHTML).not.toContain('Foreign panel asset')
+      expect((await inventoryQualitySummary({ payload, user })).assets).toBe(1)
       await payload.update({ collection: 'assets', id: asset.id, data: { status: 'online' } })
       const readerAsset = await payload.findByID({
         collection: 'assets',
@@ -205,6 +207,40 @@ describe('asset panel read interface', () => {
         ),
       ).toBe(true)
       expect(firstPage.historyScopeTruncated).toBe(false)
+
+      const renderDashboard = async () =>
+        renderToStaticMarkup(await BeforeDashboard({ payload, user: filteredUser }))
+      await payload.update({
+        collection: 'user-roles',
+        id: role.id,
+        data: {
+          permissions: [
+            { site: site.id, access: 'read' },
+            { site: otherSite.id, access: 'read' },
+          ],
+        },
+      })
+      const counts = vi.spyOn(payload, 'count')
+      try {
+        expect(await renderDashboard()).toContain('Total assets</span><strong>2')
+        counts.mockClear()
+        expect(await renderDashboard()).toContain('Total assets</span><strong>2')
+        expect(counts).not.toHaveBeenCalled()
+      } finally {
+        counts.mockRestore()
+      }
+      expect((await inventoryQualitySummary({ payload, user })).assets).toBe(2)
+      await payload.update({
+        collection: 'user-roles',
+        id: role.id,
+        data: { permissions: [{ site: otherSite.id, access: 'read' }] },
+      })
+      const restricted = await renderDashboard()
+      expect(restricted).toContain('Total assets</span><strong>1')
+      expect(restricted).toContain('Online</span><strong>0')
+      expect(restricted).toContain('Foreign panel asset')
+      expect(restricted).not.toContain('Panel asset')
+      expect((await inventoryQualitySummary({ payload, user })).assets).toBe(1)
     } finally {
       requestHeaders.authorization = ''
       for (const assetID of assetIDs)

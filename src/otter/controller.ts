@@ -50,7 +50,7 @@ import {
   isRunLeaseExpired,
   OTTER_RUN_LEASE_MS,
 } from './runLease'
-import { MAX_PASSIVE_STATUS_BYTES, passiveIdleResponse, receivePassiveStatus } from './passive'
+import { MAX_PASSIVE_STATUS_BYTES, receivePassiveStatus, withPollSitePolicy } from './passive'
 
 const json = (data: unknown, status = 200) =>
   Response.json(data, { headers: { 'Cache-Control': 'no-store' }, status })
@@ -836,8 +836,13 @@ const cancelBlockedRun = async (req: PayloadRequest, run: OtterRun): Promise<Ott
         data: { status: 'cancel-requested', message: IMPORTS_BLOCKED_MESSAGE },
       })
 
-const assignJob = async (req: PayloadRequest, scanner: OtterScanner, now: Date) => {
-  const blocked = await siteBlocksImports(scanner.site, req)
+const assignJob = async (
+  req: PayloadRequest,
+  scanner: OtterScanner,
+  now: Date,
+  getActiveUpdate: () => ReturnType<typeof activeUpdateFor>,
+  blocked: boolean,
+) => {
   const activeID = relationshipID(scanner.currentRun)
   if (activeID) {
     const active = await req.payload.findByID({
@@ -864,22 +869,13 @@ const assignJob = async (req: PayloadRequest, scanner: OtterScanner, now: Date) 
   }
 
   if (blocked) return undefined
-  const updates = await req.payload.find({
-    collection: 'otter-updates',
-    depth: 0,
-    limit: 1,
-    overrideAccess: true,
-    req,
-    where: {
-      and: [{ scanner: { equals: scanner.id } }, { status: { in: [...activeUpdateStatuses] } }],
-    },
-  })
-  if (updates.docs.length) return undefined
+  if (await getActiveUpdate()) return undefined
   const schedules = await req.payload.find({
     collection: 'otter-schedules',
     depth: 0,
     limit: 100,
     overrideAccess: true,
+    pagination: false,
     req,
     sort: 'nextRunAt',
     where: {
@@ -904,6 +900,7 @@ const assignJob = async (req: PayloadRequest, scanner: OtterScanner, now: Date) 
       depth: 0,
       limit: 1,
       overrideAccess: true,
+      pagination: false,
       req,
       where: { scheduleOccurrenceKey: { equals: occurrenceKey } },
     })
@@ -932,6 +929,7 @@ const assignJob = async (req: PayloadRequest, scanner: OtterScanner, now: Date) 
     depth: 0,
     limit: 1,
     overrideAccess: true,
+    pagination: false,
     req,
     sort: 'createdAt',
     where: { and: [{ scanner: { equals: scanner.id } }, { status: { equals: 'queued' } }] },
@@ -1380,6 +1378,7 @@ const activeUpdateFor = async (req: PayloadRequest, scannerID: string) => {
     depth: 0,
     limit: 1,
     overrideAccess: true,
+    pagination: false,
     req,
     where: {
       and: [{ scanner: { equals: scannerID } }, { status: { in: [...activeUpdateStatuses] } }],
@@ -1388,8 +1387,11 @@ const activeUpdateFor = async (req: PayloadRequest, scannerID: string) => {
   return found.docs[0]
 }
 
-const pollOtterUpdate = async (req: PayloadRequest, scanner: OtterScanner) => {
-  const update = await activeUpdateFor(req, String(scanner.id))
+const pollOtterUpdate = async (
+  req: PayloadRequest,
+  scanner: OtterScanner,
+  update: Awaited<ReturnType<typeof activeUpdateFor>>,
+) => {
   if (!update) return undefined
   if (
     scanner.version === update.targetVersion &&
@@ -1721,10 +1723,15 @@ export const pollOtter: Endpoint['handler'] = async (req) => {
       ...pollUpdates,
       ...(heartbeatDue || changed ? { lastSeenAt: now.toISOString() } : {}),
     }
-    const run = await assignJob(req, refreshed, now)
-    const action = run
-      ? await jobResponse(run, refreshed, req)
-      : ((await pollOtterUpdate(req, refreshed)) ?? (await passiveIdleResponse(req, refreshed)))
+    let activeUpdate: ReturnType<typeof activeUpdateFor> | undefined
+    const getActiveUpdate = () => (activeUpdate ??= activeUpdateFor(req, String(refreshed.id)))
+    const action = await withPollSitePolicy(req, refreshed, async (blocked, passiveIdle) => {
+      const run = await assignJob(req, refreshed, now, getActiveUpdate, blocked)
+      return run
+        ? await jobResponse(run, refreshed, req)
+        : ((await pollOtterUpdate(req, refreshed, await getActiveUpdate())) ??
+            (await passiveIdle()))
+    })
     return {
       ...action,
       ...internalMicroOtterPolicyResponse(
