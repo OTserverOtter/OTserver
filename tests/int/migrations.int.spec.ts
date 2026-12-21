@@ -651,14 +651,15 @@ describe('Otter MELSEC defaults migration', () => {
       expect(
         configurations.map(({ configuration }) => [
           configuration.melsec,
+          configuration.noMelsec,
           configuration.melsecEndpoints,
         ]),
       ).toEqual([
-        [false, []],
-        [false, []],
-        [true, []],
-        [false, []],
-        [false, ['tcp://192.0.2.1:5007']],
+        [false, true, []],
+        [false, true, []],
+        [true, false, []],
+        [false, true, []],
+        [false, false, ['tcp://192.0.2.1:5007']],
       ])
       expect(
         (
@@ -669,6 +670,12 @@ describe('Otter MELSEC defaults migration', () => {
           })
         ).configSnapshot,
       ).toEqual({ name: 'Legacy run snapshot', targets })
+
+      await otterMelsecDefaults.up({
+        payload,
+        req: await createLocalReq({}, payload),
+        session: undefined,
+      } as never)
 
       const audit = await payload.find({
         collection: 'audit-logs',
@@ -684,10 +691,12 @@ describe('Otter MELSEC defaults migration', () => {
       expect(audit.docs).toContainEqual(
         expect.objectContaining({
           documentID: String(legacy.insertedId),
-          changes: { configuration: { before: {}, after: { melsecEndpoints: [] } } },
+          changes: {
+            configuration: { before: {}, after: { melsecEndpoints: [], noMelsec: true } },
+          },
         }),
       )
-      expect(audit.totalDocs).toBe(6)
+      expect(audit.totalDocs).toBe(5)
       await expect(
         otterMelsecDefaults.down({
           payload,

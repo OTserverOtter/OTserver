@@ -16,23 +16,23 @@ export async function up(args: MigrateUpArgs): Promise<void> {
     const endpoints = Array.isArray(configuration.melsecEndpoints)
       ? configuration.melsecEndpoints
       : []
-    const update: { $set: Record<string, unknown>; $unset: Record<string, ''> } = {
-      $set: {},
-      $unset: {},
-    }
+    const set: Record<string, unknown> = {}
+    const unset: Record<string, ''> = {}
 
-    if (!Object.hasOwn(configuration, 'melsecEndpoints'))
-      update.$set['configuration.melsecEndpoints'] = []
+    if (!Object.hasOwn(configuration, 'melsecEndpoints')) set['configuration.melsecEndpoints'] = []
     if (configuration.melsec !== true) {
       if (endpoints.length === 0) {
-        update.$set['configuration.noMelsec'] = true
-        if (configuration.melsec === false) update.$unset['configuration.melsec'] = ''
+        if (configuration.noMelsec !== true) set['configuration.noMelsec'] = true
+        if (configuration.melsec === false) unset['configuration.melsec'] = ''
       } else if (configuration.melsec === undefined) {
-        update.$set['configuration.melsec'] = false
+        set['configuration.melsec'] = false
       }
     }
 
-    if (!Object.keys(update.$set).length && !Object.keys(update.$unset).length) continue
+    const update: { $set?: Record<string, unknown>; $unset?: Record<string, ''> } = {}
+    if (Object.keys(set).length) update.$set = set
+    if (Object.keys(unset).length) update.$unset = unset
+    if (!update.$set && !update.$unset) continue
     await profiles.updateOne({ _id: profile._id }, update, { session })
     const before = Object.fromEntries(
       ['melsec', 'melsecEndpoints', 'noMelsec']
@@ -42,14 +42,10 @@ export async function up(args: MigrateUpArgs): Promise<void> {
     const after = {
       ...before,
       ...Object.fromEntries(
-        Object.entries(update.$set).map(([field, value]) => [
-          field.replace('configuration.', ''),
-          value,
-        ]),
+        Object.entries(set).map(([field, value]) => [field.replace('configuration.', ''), value]),
       ),
     }
-    for (const field of Object.keys(update.$unset))
-      delete after[field.replace('configuration.', '')]
+    for (const field of Object.keys(unset)) delete after[field.replace('configuration.', '')]
     await writeMigrationAudit(args, {
       before: { id: String(profile._id), name: profile.name, configuration: before },
       after: { id: String(profile._id), name: profile.name, configuration: after },
