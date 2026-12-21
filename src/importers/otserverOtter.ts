@@ -49,6 +49,7 @@ const sources: Record<string, DataQuality> = {
   https: 'low',
   iec61850: 'medium',
   lldp: 'medium',
+  melsec: 'high',
   'micro-otter': 'high',
   'modbus-tcp': 'medium',
   netbios: 'medium',
@@ -623,6 +624,27 @@ export const parseOTserverOtter = (input: string): ImportResult => {
         }
         if (!freshEndpoints && !discoveryOnlyMicroOtter)
           applyDescriptionFields(fields, mergeFields, fields.description)
+        if (source === 'melsec') {
+          if (raw.modelScope === 'destination-module' && fields.destinationModule === undefined) {
+            const destinationModule = Object.fromEntries(
+              Object.entries({
+                vendor: text(raw.vendor),
+                model: text(raw.modelName),
+                modelCode: text(raw.modelCode),
+                productFamily: text(raw.family),
+              }).filter(([, value]) => value),
+            )
+            if (Object.keys(destinationModule).length) fields.destinationModule = destinationModule
+          }
+          mergeFields.protocols = ['melsec']
+          for (const field of Object.keys(mergeFields)) {
+            if (!['lastSeen', 'macAddress', 'protocols', 'status'].includes(field))
+              delete mergeFields[field]
+          }
+          if (!Array.isArray(fields.protocols)) fields.protocols = ['melsec']
+          else if (!fields.protocols.includes('melsec'))
+            fields.protocols = [...fields.protocols, 'melsec']
+        }
         const interfaces = array(device.interfaces).flatMap((entry) => {
           const value = record(entry)
           if (!['micro-otter', 'self-report'].includes(text(value.source))) return [entry]

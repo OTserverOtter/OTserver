@@ -866,6 +866,7 @@ export const Assets: CollectionConfig = {
         { label: 'HTTP', value: 'http' },
         { label: 'HTTPS', value: 'https' },
         { label: 'IEC 61850', value: 'iec61850' },
+        { label: 'MELSEC', value: 'melsec' },
         { label: 'LLDP', value: 'lldp' },
         { label: 'Micro-Otter', value: 'micro-otter' },
         { label: 'Modbus TCP', value: 'modbus-tcp' },

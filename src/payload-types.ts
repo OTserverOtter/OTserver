@@ -615,6 +615,7 @@ export interface Asset {
         | 'http'
         | 'https'
         | 'iec61850'
+        | 'melsec'
         | 'lldp'
         | 'micro-otter'
         | 'modbus-tcp'
@@ -748,6 +749,7 @@ export interface VirtualSystem {
         | 'http'
         | 'https'
         | 'iec61850'
+        | 'melsec'
         | 'lldp'
         | 'micro-otter'
         | 'modbus-tcp'
@@ -1403,6 +1405,26 @@ export interface OtterProfile {
      * Disables safe read-only Modbus TCP FC 0x2B/0x0E and FC 0x11 device identification on TCP/502.
      */
     noModbusTcp?: boolean | null;
+    /**
+     * Disables all MELSEC probing, including bulk discovery and explicitly configured endpoints, without clearing the saved endpoint list.
+     */
+    noMelsec?: boolean | null;
+    /**
+     * Probes every eligible target on the built-in TCP and UDP candidate ports for read-only MELSEC device identification. Explicit endpoints replace the candidates for their target.
+     */
+    melsec?: boolean | null;
+    /**
+     * Optional JSON array of explicit tcp://IPv4:PORT or udp://IPv4:PORT endpoints. At most 32, one per IPv4 address, within configured targets. Requires scanner capability melsec-v1.
+     */
+    melsecEndpoints?:
+      | {
+          [k: string]: unknown;
+        }
+      | unknown[]
+      | string
+      | number
+      | boolean
+      | null;
     noNetbios?: boolean | null;
     noSmb?: boolean | null;
     noRpc?: boolean | null;
@@ -3074,6 +3096,9 @@ export interface OtterProfilesSelect<T extends boolean = true> {
         noDnp3?: T;
         noIec61850?: T;
         noModbusTcp?: T;
+        noMelsec?: T;
+        melsec?: T;
+        melsecEndpoints?: T;
         noNetbios?: T;
         noSmb?: T;
         noRpc?: T;

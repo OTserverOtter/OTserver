@@ -145,6 +145,9 @@ const configKeys = new Set([
   'noLldp',
   'noCdp',
   'noModbusTcp',
+  'noMelsec',
+  'melsec',
+  'melsecEndpoints',
   'selfReport',
   'selfReportConfig',
   'microOtter',
@@ -164,6 +167,57 @@ const ipv4 = /^(?:\d{1,3}\.){3}\d{1,3}(?:\/(?:[0-9]|[12][0-9]|3[0-2]))?$/
 const isIPv4Address = (value: string) =>
   value.split('.').length === 4 &&
   value.split('.').every((part) => /^\d{1,3}$/.test(part) && Number(part) <= 255)
+const ipv4Number = (address: string) =>
+  address.split('.').reduce((value, part) => (value << 8n) | BigInt(part), 0n)
+const targetContainsIPv4 = (target: string, address: string) => {
+  const [network, prefixText] = target.split('/')
+  const prefix = Number(prefixText || 32)
+  const mask = prefix === 0 ? 0n : (0xffff_ffffn << BigInt(32 - prefix)) & 0xffff_ffffn
+  const networkAddress = ipv4Number(network) & mask
+  const candidate = ipv4Number(address)
+  const count = 1n << BigInt(32 - prefix)
+  if ((candidate & mask) !== networkAddress) return false
+  return prefix >= 31 || (candidate !== networkAddress && candidate !== networkAddress + count - 1n)
+}
+const validMelsecAddress = (address: string) =>
+  isIPv4Address(address) &&
+  address.split('.').every((part) => String(Number(part)) === part) &&
+  address !== '0.0.0.0' &&
+  address !== '255.255.255.255' &&
+  Number(address.split('.')[0]) < 224
+const isDirectedBroadcast = (address: string, target: string) => {
+  const [network, prefixText] = target.split('/')
+  const prefix = Number(prefixText)
+  if (!target.includes('/') || prefix >= 31) return false
+  const mask = (0xffff_ffffn << BigInt(32 - prefix)) & 0xffff_ffffn
+  const networkAddress = ipv4Number(network) & mask
+  return ipv4Number(address) === networkAddress + (1n << BigInt(32 - prefix)) - 1n
+}
+const validMelsecEndpoints = (value: unknown, targets: unknown[]): value is string[] => {
+  if (!Array.isArray(value) || value.length > 32) return false
+  const addresses = new Set<string>()
+  for (const endpoint of value) {
+    if (typeof endpoint !== 'string' || endpoint.length > 32) return false
+    const match = /^(?:tcp|udp):\/\/((?:\d{1,3}\.){3}\d{1,3}):(\d{1,5})$/.exec(endpoint)
+    if (!match || match[0].length !== endpoint.length || !validMelsecAddress(match[1])) return false
+    const port = Number(match[2])
+    if (port < 1 || port > 65535 || addresses.has(match[1])) return false
+    if (
+      targets.some((target) => typeof target === 'string' && isDirectedBroadcast(match[1], target))
+    )
+      return false
+    if (
+      !targets.some((target) => {
+        if (typeof target !== 'string') return false
+        if (!target.includes('/')) return target === match[1]
+        return targetContainsIPv4(target, match[1])
+      })
+    )
+      return false
+    addresses.add(match[1])
+  }
+  return true
+}
 const microOtterAuthModes = new Set(['none', 'password', 'mtls_pq'])
 const microOtterProfileAuthModes = new Set(['auto', 'none', 'password', 'mtls_pq'])
 const sha256Fingerprint = /^(?:[0-9a-fA-F]{64}|(?:[0-9a-fA-F]{2}:){31}[0-9a-fA-F]{2})$/
@@ -502,8 +556,22 @@ export const validateOtterConfiguration = (input: unknown) => {
       !/^(?:[0-9a-f]{2}:){5}[0-9a-f]{2}$/i.test(config.sourceMac))
   )
     throw new APIError('The source MAC address is invalid.', 400)
+  if (
+    config.melsecEndpoints !== undefined &&
+    !validMelsecEndpoints(config.melsecEndpoints, config.targets)
+  )
+    throw new APIError(
+      'MELSEC endpoints must be up to 32 unique configured-target IPv4 addresses using tcp://IPv4:PORT or udp://IPv4:PORT.',
+      400,
+    )
 
-  for (const key of ['passiveEnabled', 'passiveIdle', 'selfReport', 'microOtter'] as const) {
+  for (const key of [
+    'passiveEnabled',
+    'passiveIdle',
+    'selfReport',
+    'microOtter',
+    'melsec',
+  ] as const) {
     if (config[key] !== undefined && typeof config[key] !== 'boolean')
       throw new APIError(`${key} must be a boolean.`, 400)
   }

@@ -321,8 +321,15 @@ const auditDetails = (log: AuditLog): Detail => {
   }
 }
 
+const melsecModuleLabel = (raw: Record<string, unknown>) =>
+  raw.modelScope === 'destination-module'
+    ? [raw.vendor, raw.family, raw.modelName, raw.modelCode].map(text).filter(Boolean).join(' · ')
+    : ''
+
 const observationDetails = (observation: AssetObservation, open = false): Detail => {
   const warnings = array(observation.warnings)
+  const destinationModule =
+    observation.source === 'melsec' ? melsecModuleLabel(record(observation.raw)) : ''
   const evidence = {
     fields: observation.fields,
     interfaces: observation.interfaces,
@@ -337,6 +344,7 @@ const observationDetails = (observation: AssetObservation, open = false): Detail
     value: (
       <details className="asset-view__evidence" open={open}>
         <summary>
+          {destinationModule ? <span>MELSEC destination module: {destinationModule}</span> : null}
           <span>{observation.quality} quality evidence</span>
           {warnings.length ? (
             <span>
@@ -453,6 +461,7 @@ const AssetView = async (props: DocumentViewServerProps) => {
     resolvedVulnerabilities,
     endpointCount,
     portObservations,
+    melsecObservations,
     hostInventory,
     loadedSite,
     loadedAssetClass,
@@ -466,6 +475,7 @@ const AssetView = async (props: DocumentViewServerProps) => {
     topologyPage,
     pageSize: 50,
     includePorts: selectedTab === 'ports',
+    includeMelsec: selectedTab === 'hardware' || selectedTab === 'ports',
   })
 
   const request = props.initPageResult.req
@@ -996,6 +1006,46 @@ const AssetView = async (props: DocumentViewServerProps) => {
     </>
   )
 
+  const melsecModules = melsecObservations.flatMap((observation) => {
+    const raw = record(observation.raw)
+    if (!melsecModuleLabel(raw)) return []
+    const listeners = array(raw.listeners)
+      .map(record)
+      .map((listener) => {
+        const address = text(listener.address)
+        const transport = text(listener.transport).toUpperCase()
+        return address && typeof listener.port === 'number'
+          ? [transport, `${address}:${listener.port}`].filter(Boolean).join(' ')
+          : address
+      })
+      .filter(Boolean)
+    return [
+      {
+        key: observation.id,
+        label: text(raw.modelName) || text(raw.modelCode) || 'MELSEC destination module',
+        value: (
+          <PortDetails
+            details={[
+              ['Manufacturer', text(raw.vendor)],
+              ['Product family', text(raw.family)],
+              ['Model code', text(raw.modelCode)],
+              [listeners.length > 1 ? 'Listeners' : 'Listener', listeners.join(', ')],
+              ['Observed at', formatDateTime(observation.observedAt)],
+            ]}
+          />
+        ),
+      },
+    ]
+  })
+  const melsecModuleReports = melsecModules.length ? (
+    <Section
+      cardDetails
+      details={melsecModules}
+      title="Recent MELSEC destination module reports"
+      wide={selectedTab === 'ports'}
+    />
+  ) : null
+
   const ports = (
     <>
       <p className="asset-view__security-help">
@@ -1016,6 +1066,7 @@ const AssetView = async (props: DocumentViewServerProps) => {
         title="Reported ports"
         wide
       />
+      {melsecModuleReports}
       <Section
         cardDetails
         details={profinetPortDetails}
@@ -1076,6 +1127,7 @@ const AssetView = async (props: DocumentViewServerProps) => {
         ]}
         title="Hardware record"
       />
+      {melsecModuleReports}
       <Section
         title="Reported product qualifiers"
         details={[

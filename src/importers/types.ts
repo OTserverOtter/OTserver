@@ -65,6 +65,7 @@ export const importedProtocols = [
   'https',
   'iec61850',
   'lldp',
+  'melsec',
   'micro-otter',
   'modbus-tcp',
   'netbios',

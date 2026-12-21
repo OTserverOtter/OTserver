@@ -411,6 +411,58 @@ describe('OTserver Otter importer', () => {
     )
   })
 
+  it('imports MELSEC observations as scoped protocol evidence without promoting identity', () => {
+    const file = exportFile(randomMAC(), randomMAC())
+    const fields = { vendor: 'Mitsubishi Electric', model: 'R08CPU', protocols: ['s7'] }
+    const raw = { protocol: 'melsec', modelCode: '4801', family: 'MELSEC iQ-R' }
+    const melsec = {
+      source: 'melsec',
+      observedAt: '2026-08-10T10:00:29Z',
+      fields,
+      raw,
+      warnings: [],
+    }
+    const imported = parseOTserverOtter(
+      JSON.stringify({
+        ...file,
+        devices: [{ ...file.devices[0], observations: [melsec] }],
+      }),
+    )
+    const observation = imported.assets[0].observations?.at(-1)
+    expect(observation).toMatchObject({
+      source: 'melsec',
+      quality: 'high',
+      fields: { ...fields, protocols: ['s7', 'melsec'] },
+      raw,
+    })
+    expect(observation?.mergeFields).toEqual({
+      macAddress: file.devices[0].macAddress,
+      protocols: ['melsec'],
+    })
+    expect(imported.assets[0].identity).toBeUndefined()
+
+    const minimalMelsec = {
+      source: 'melsec',
+      observedAt: '2026-08-10T10:00:30Z',
+      fields: { vendor: 'Mitsubishi Electric' },
+      raw: { protocol: 'melsec', modelScope: 'destination-module' },
+      warnings: [],
+    }
+    const minimalImported = parseOTserverOtter(
+      JSON.stringify({
+        ...file,
+        devices: [{ ...file.devices[0], observations: [minimalMelsec] }],
+      }),
+    )
+    const minimalObservation = minimalImported.assets[0].observations?.at(-1)
+    expect(minimalObservation).toMatchObject({
+      source: 'melsec',
+      quality: 'high',
+      fields: { vendor: 'Mitsubishi Electric', protocols: ['melsec'] },
+    })
+    expect(minimalObservation?.fields).not.toHaveProperty('destinationModule')
+  })
+
   it('shares secret-field filtering with scanner export validation and auditing', async () => {
     const keys = JSON.parse(
       await readFile(
@@ -1233,6 +1285,28 @@ describe('OTserver Otter importer', () => {
       const file = exportFile(localMAC, remoteMAC)
       file.devices[0].observations[2].fields.protocols = ['profinet', 'profinet-pnio']
       const mutable = file as unknown as MutableExport
+      const melsecRaw = {
+        acquisition: {
+          mechanism: 'active-query',
+          messageRole: 'response',
+          transportPeer: '192.0.2.10',
+        },
+        command: '0101',
+        endCode: '0000',
+        family: 'MELSEC-Q',
+        framing: 'slmp-3e-binary',
+        listeners: [{ address: '192.0.2.10', port: 6000, route: [], transport: 'udp' }],
+        modelCode: '0263',
+        modelName: 'Q02UCPU',
+        modelScope: 'destination-module',
+        observationId: randomUUID(),
+        protocol: 'melsec',
+        routing: { moduleIo: 1023, multidropStation: 0, network: 0, station: 255 },
+        subcommand: '0000',
+        subject: { ipAddress: '192.0.2.10', kind: 'endpoint' },
+        transport: 'udp',
+        vendor: 'Mitsubishi Electric',
+      }
       mutable.devices[0].observations!.push(
         {
           source: 'os-fingerprint',
@@ -1246,6 +1320,16 @@ describe('OTserver Otter importer', () => {
           observedAt: '2026-08-10T10:00:27Z',
           fields: { name: 'sysName Not Set' },
           raw: {},
+          warnings: [],
+        },
+        {
+          source: 'melsec',
+          observedAt: '2026-08-10T10:00:29Z',
+          fields: {
+            ipAddress: '192.0.2.10',
+            protocols: ['melsec'],
+          },
+          raw: melsecRaw,
           warnings: [],
         },
       )
@@ -1299,7 +1383,7 @@ describe('OTserver Otter importer', () => {
         gatewayAddress: '192.0.2.1',
         hardwareVersion: 'HW-2',
         ipAddress: '192.0.2.10',
-        lastSeen: '2026-08-10T10:00:28.000Z',
+        lastSeen: '2026-08-10T10:00:29.000Z',
         location: 'Plant1/Line3/Cell2',
         macAddress: localMAC,
         model: 'SIMATIC S7-1500 CPU',
@@ -1318,6 +1402,7 @@ describe('OTserver Otter importer', () => {
           'iec61850',
           'modbus-tcp',
           'smb',
+          'melsec',
         ],
         serialNumber: 'OPCLAB0001',
         status: 'online',
@@ -1366,13 +1451,32 @@ describe('OTserver Otter importer', () => {
         source: 'opc-ua',
         transport: 'tcp',
       })
+      expect(services.docs.find(({ protocol }) => protocol === 'melsec')).toMatchObject({
+        address: '192.0.2.10',
+        port: 6000,
+        transport: 'udp',
+      })
       const observations = await payload.find({
         collection: 'asset-observations',
         depth: 0,
         pagination: false,
         where: { import: { equals: importID } },
       })
-      expect(observations.docs).toHaveLength(12)
+      expect(observations.docs).toHaveLength(13)
+      expect(observations.docs.find(({ source }) => source === 'melsec')).toMatchObject({
+        fields: {
+          destinationModule: {
+            model: 'Q02UCPU',
+            modelCode: '0263',
+            productFamily: 'MELSEC-Q',
+            vendor: 'Mitsubishi Electric',
+          },
+          ipAddress: '192.0.2.10',
+          protocols: ['melsec'],
+        },
+        quality: 'high',
+      })
+      expect(observations.docs.find(({ source }) => source === 'melsec')?.raw).toEqual(melsecRaw)
       expect(observations.docs.find(({ source }) => source === 'snmp')?.fields).toMatchObject({
         name: 'sysName Not Set',
       })

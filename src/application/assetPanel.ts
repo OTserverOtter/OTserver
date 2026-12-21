@@ -25,6 +25,7 @@ export const loadAssetPanel = async ({
   topologyPage,
   pageSize,
   includePorts = false,
+  includeMelsec = false,
 }: {
   asset: Asset
   payload: Payload
@@ -34,6 +35,7 @@ export const loadAssetPanel = async ({
   topologyPage: number
   pageSize: number
   includePorts?: boolean
+  includeMelsec?: boolean
 }) => {
   const limit = Number.isInteger(pageSize) ? Math.max(1, Math.min(pageSize, 100)) : 50
   const site = typeof asset.site === 'object' ? asset.site : undefined
@@ -82,6 +84,7 @@ export const loadAssetPanel = async ({
     endpointCount,
     portObservations,
     hostInventoryObservations,
+    melsecObservations,
     loadedSite,
     loadedAssetClass,
   ] = await Promise.all([
@@ -157,6 +160,18 @@ export const loadAssetPanel = async ({
         and: [historyScope.observations, { source: { in: ['micro-otter', 'self-report'] } }],
       },
     }),
+    includeMelsec
+      ? payload.find({
+          collection: 'asset-observations',
+          depth: 0,
+          limit: 10,
+          overrideAccess: false,
+          select: { observedAt: true, raw: true },
+          sort: '-observedAt',
+          user,
+          where: { asset: { equals: asset.id }, source: { equals: 'melsec' } },
+        })
+      : Promise.resolve(null),
     siteRequest,
     assetClassRequest,
   ])
@@ -185,6 +200,7 @@ export const loadAssetPanel = async ({
     resolvedVulnerabilities: vulnerabilityReviews.resolved,
     endpointCount,
     portObservations,
+    melsecObservations: melsecObservations?.docs ?? [],
     hostInventory,
     loadedSite,
     loadedAssetClass,

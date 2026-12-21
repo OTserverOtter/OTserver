@@ -246,6 +246,19 @@ The scanner-source fallback is low quality. User-entered import overrides are hu
   snapshots, and require scanner version 0.18.0 or newer when it is `true`.
   `noModbusTcp` disables Modbus TCP discovery; omit its default `false` from run snapshots, and
   require scanner version 0.20.0 or newer when it is `true`.
+  New configurations enable MELSEC binary 3E Read Type Name. Send `melsec: true` only to scanners
+  with `melsec-sweep-v1` to authorize the target sweep. `melsecEndpoints` overrides listeners by
+  IPv4 address; legacy explicit-only probing requires `melsec-v1`. Accept only
+  explicit `tcp://IPv4:PORT` or `udp://IPv4:PORT` endpoints within the configuration's targets,
+  at most 32 entries and one per IPv4 address. `noMelsec` disables probing without clearing the
+  saved list. Omit unused MELSEC fields from run snapshots. Migration
+  `20261220_090000_otter_melsec_defaults` preserves the previously enabled, disabled, or
+  explicit-only scope of existing configurations without changing existing run snapshots.
+  Keep the reported model and manufacturer scoped to the destination module observation. Never
+  merge those fields into the physical asset associated with the listener.
+  Keep the original MELSEC payload, including routing and listeners, in Discovery evidence; show
+  the reported destination module separately on the Hardware tab. MELSEC observations are high
+  quality, like PROFINET DCP.
   `selfReport` enables host self-reporting as a high-quality `self-report` observation and protocol
   type; it defaults to `false`, is omitted from run snapshots when `false`, and requires the
   `self-report-v1` or `self-report-v2` scanner capability when `true`. `self-report-v2` embeds a
