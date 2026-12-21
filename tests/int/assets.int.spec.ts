@@ -262,6 +262,38 @@ describe('asset network fields', () => {
                         vendor: 'Mitsubishi Electric',
                       },
                     },
+                    {
+                      id: 'melsec-observation-code-only',
+                      source: 'melsec',
+                      observedAt: '2026-08-08T10:01:00.000Z',
+                      quality: 'high',
+                      raw: {
+                        listeners: [{ address: '192.0.2.11' }],
+                        modelCode: '4801',
+                        modelScope: 'destination-module',
+                      },
+                    },
+                    {
+                      id: 'melsec-observation-vendor-only',
+                      source: 'melsec',
+                      observedAt: '2026-08-08T10:02:00.000Z',
+                      quality: 'high',
+                      raw: {
+                        listeners: [],
+                        modelScope: 'destination-module',
+                        vendor: 'Mitsubishi Electric',
+                      },
+                    },
+                    {
+                      id: 'melsec-observation-unscoped',
+                      source: 'melsec',
+                      observedAt: '2026-08-08T10:03:00.000Z',
+                      quality: 'high',
+                      raw: {
+                        modelName: 'IgnoredModule',
+                        modelScope: 'listener',
+                      },
+                    },
                   ],
                 })
               if (collection === 'asset-observations' && select?.interfaces) {
@@ -553,6 +585,10 @@ describe('asset network fields', () => {
     expect(portsHTML).toContain(
       '<dt>Listeners</dt><dd>UDP 192.0.2.10:6000, TCP 192.0.2.10:5001</dd>',
     )
+    expect(portsHTML).toContain('4801')
+    expect(portsHTML).toContain('<dt>Listener</dt><dd>192.0.2.11</dd>')
+    expect(portsHTML).toContain('MELSEC destination module')
+    expect(portsHTML).not.toContain('IgnoredModule')
     expect(portsHTML).toContain('<h2>PROFINET device ports</h2>')
     expect(portsHTML).toContain('X2')
     expect(portsHTML).not.toContain('X0')

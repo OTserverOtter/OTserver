@@ -440,6 +440,27 @@ describe('OTserver Otter importer', () => {
       protocols: ['melsec'],
     })
     expect(imported.assets[0].identity).toBeUndefined()
+
+    const minimalMelsec = {
+      source: 'melsec',
+      observedAt: '2026-08-10T10:00:30Z',
+      fields: { vendor: 'Mitsubishi Electric' },
+      raw: { protocol: 'melsec', modelScope: 'destination-module' },
+      warnings: [],
+    }
+    const minimalImported = parseOTserverOtter(
+      JSON.stringify({
+        ...file,
+        devices: [{ ...file.devices[0], observations: [minimalMelsec] }],
+      }),
+    )
+    const minimalObservation = minimalImported.assets[0].observations?.at(-1)
+    expect(minimalObservation).toMatchObject({
+      source: 'melsec',
+      quality: 'high',
+      fields: { vendor: 'Mitsubishi Electric', protocols: ['melsec'] },
+    })
+    expect(minimalObservation?.fields).not.toHaveProperty('destinationModule')
   })
 
   it('shares secret-field filtering with scanner export validation and auditing', async () => {

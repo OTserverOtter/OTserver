@@ -2076,6 +2076,37 @@ describe('Otter management controller', () => {
         data: {
           configuration: {
             targets: ['192.0.2.10'],
+            interface: 'eth0',
+            melsec: true,
+            melsecEndpoints: ['tcp://192.0.2.10:5007'],
+          },
+        },
+        overrideAccess: false,
+        user,
+      })
+      const melsecSweepOverrideRun = await runOtterNow(
+        await request('/otter/v1/runs', {
+          body: { scannerID, profileID: profile.id },
+          token: `JWT ${login.token}`,
+        }),
+      )
+      const melsecSweepOverrideRunID = ((await melsecSweepOverrideRun.json()) as { id: string }).id
+      const melsecSweepOverrideSnapshot = await payload.findByID({
+        collection: 'otter-runs',
+        id: melsecSweepOverrideRunID,
+        depth: 0,
+      })
+      expect(melsecSweepOverrideSnapshot.configSnapshot).toHaveProperty('melsec', true)
+      expect(melsecSweepOverrideSnapshot.configSnapshot).toHaveProperty('melsecEndpoints', [
+        'tcp://192.0.2.10:5007',
+      ])
+      await payload.delete({ collection: 'otter-runs', id: melsecSweepOverrideRunID })
+      await payload.update({
+        collection: 'otter-profiles',
+        id: profile.id,
+        data: {
+          configuration: {
+            targets: ['192.0.2.10'],
             noMelsec: true,
             melsecEndpoints: ['tcp://192.0.2.10:5007'],
           },

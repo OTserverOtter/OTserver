@@ -340,6 +340,39 @@ describe('Otter security and scheduling boundaries', () => {
         melsecEndpoints: ['tcp://192.0.2.010:5007'],
       }),
     ).toThrow(/MELSEC endpoints/i)
+    expect(() =>
+      validateOtterConfiguration({
+        targets: ['192.0.2.0/24'],
+        melsecEndpoints: 'tcp://192.0.2.10:5007',
+      }),
+    ).toThrow(/MELSEC endpoints/i)
+    expect(() =>
+      validateOtterConfiguration({
+        targets: ['192.0.2.0/24'],
+        melsecEndpoints: Array.from(
+          { length: 33 },
+          (_, index) => `tcp://192.0.2.${index + 1}:5007`,
+        ),
+      }),
+    ).toThrow(/MELSEC endpoints/i)
+    expect(() =>
+      validateOtterConfiguration({
+        targets: ['192.0.2.0/24'],
+        melsecEndpoints: [123],
+      }),
+    ).toThrow(/MELSEC endpoints/i)
+    expect(() =>
+      validateOtterConfiguration({
+        targets: ['192.0.2.0/24'],
+        melsecEndpoints: ['tcp://192.0.2.10:5007000000000000'],
+      }),
+    ).toThrow(/MELSEC endpoints/i)
+    expect(() =>
+      validateOtterConfiguration({
+        targets: ['192.0.2.0/24'],
+        melsecEndpoints: ['tcp://192.0.2.10:65536'],
+      }),
+    ).toThrow(/MELSEC endpoints/i)
     expect(() => validateOtterConfiguration({ targets: ['192.0.2.1'], opcuaPorts: [0] })).toThrow(
       /ports/i,
     )
