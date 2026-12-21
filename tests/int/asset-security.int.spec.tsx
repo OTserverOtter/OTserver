@@ -106,6 +106,7 @@ beforeEach(() => {
     observations: { docs: [] },
     topologyLinks: { docs: [] },
     endpointCount: { totalDocs: 0 },
+    melsecObservations: [],
     vulnerabilityFindings: findings,
     potentialVulnerabilities: [],
     resolvedVulnerabilities: [],

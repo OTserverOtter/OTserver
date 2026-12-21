@@ -23,6 +23,9 @@ const otterSelfReportDefaults = migrations.find(
 const otterMicroOtterDefaults = migrations.find(
   ({ name }) => name === '20261212_120000_otter_micro_otter_defaults',
 )!
+const otterMelsecDefaults = migrations.find(
+  ({ name }) => name === '20261220_090000_otter_melsec_defaults',
+)!
 const legacyMigrations = migrations.filter(
   (migration) =>
     migration !== otterProtocolDefaults &&
@@ -30,6 +33,7 @@ const legacyMigrations = migrations.filter(
     migration !== otterModbusDefaults &&
     migration !== otterSelfReportDefaults &&
     migration !== otterMicroOtterDefaults &&
+    migration !== otterMelsecDefaults &&
     migration.name !== '20261206_120000_vulnerability_applicability' &&
     migration.name !== '20261206_180000_potential_vulnerability_count' &&
     migration.name !== '20261206_200000_csaf_all_versions',
@@ -570,6 +574,130 @@ describe('Otter Modbus TCP defaults migration', () => {
       await payload.delete({ collection: 'otter-profiles', id: freshProfile.id })
       await profiles.deleteMany({ _id: { $in: ids } })
       await payload.delete({ collection: 'users', id: admin.id })
+      await payload.delete({ collection: 'otter-scanners', id: scanner.id })
+      await payload.delete({ collection: 'sites', id: site.id })
+    }
+  })
+})
+
+describe('Otter MELSEC defaults migration', () => {
+  it('backfills only unset profile MELSEC settings and leaves run snapshots unchanged', async () => {
+    const site = await payload.create({
+      collection: 'sites',
+      data: { name: `Otter MELSEC migration ${randomUUID()}`, type: await siteTypeID(payload) },
+    })
+    const scanner = await payload.create({
+      collection: 'otter-scanners',
+      data: { name: `Otter MELSEC scanner ${randomUUID()}`, site: site.id },
+    })
+    const profiles = payload.db.collections['otter-profiles'].collection
+    const ObjectId = payload.db.connection.base.Types.ObjectId
+    const targets = ['192.0.2.1']
+    const legacy = await profiles.insertOne({
+      configuration: { targets },
+      name: 'Legacy MELSEC configuration',
+      scanner: new ObjectId(scanner.id),
+      site: new ObjectId(site.id),
+    })
+    const explicitEmpty = await profiles.insertOne({
+      configuration: { targets, melsecEndpoints: [] },
+      name: 'Disabled MELSEC configuration',
+      scanner: new ObjectId(scanner.id),
+      site: new ObjectId(site.id),
+    })
+    const explicitSweep = await profiles.insertOne({
+      configuration: { targets, melsec: true },
+      name: 'Bulk MELSEC configuration',
+      scanner: new ObjectId(scanner.id),
+      site: new ObjectId(site.id),
+    })
+    const explicitDisabled = await profiles.insertOne({
+      configuration: { targets, melsec: false },
+      name: 'Explicitly disabled MELSEC configuration',
+      scanner: new ObjectId(scanner.id),
+      site: new ObjectId(site.id),
+    })
+    const explicitEndpoints = await profiles.insertOne({
+      configuration: { targets, melsecEndpoints: ['tcp://192.0.2.1:5007'] },
+      name: 'Enabled MELSEC configuration',
+      scanner: new ObjectId(scanner.id),
+      site: new ObjectId(site.id),
+    })
+    const existingRun = await payload.create({
+      collection: 'otter-runs',
+      data: {
+        configSnapshot: { name: 'Legacy run snapshot', targets },
+        name: 'Existing run before MELSEC migration',
+        scanner: scanner.id,
+        site: site.id,
+        status: 'completed',
+      },
+      overrideAccess: true,
+    })
+    const ids = [
+      legacy.insertedId,
+      explicitEmpty.insertedId,
+      explicitSweep.insertedId,
+      explicitDisabled.insertedId,
+      explicitEndpoints.insertedId,
+    ]
+    try {
+      await payload.db.migrate({ migrations: [otterMelsecDefaults] as never })
+      const configurations = await Promise.all(
+        ids.map((id) =>
+          payload.findByID({ collection: 'otter-profiles', id: String(id), depth: 0 }),
+        ),
+      )
+      expect(
+        configurations.map(({ configuration }) => [
+          configuration.melsec,
+          configuration.melsecEndpoints,
+        ]),
+      ).toEqual([
+        [false, []],
+        [false, []],
+        [true, []],
+        [false, []],
+        [false, ['tcp://192.0.2.1:5007']],
+      ])
+      expect(
+        (
+          await payload.findByID({
+            collection: 'otter-runs',
+            id: existingRun.id,
+            depth: 0,
+          })
+        ).configSnapshot,
+      ).toEqual({ name: 'Legacy run snapshot', targets })
+
+      const audit = await payload.find({
+        collection: 'audit-logs',
+        depth: 0,
+        where: {
+          and: [
+            { actorName: { equals: 'Versioned migration' } },
+            { targetCollection: { equals: 'otter-profiles' } },
+            { site: { equals: site.id } },
+          ],
+        },
+      })
+      expect(audit.docs).toContainEqual(
+        expect.objectContaining({
+          documentID: String(legacy.insertedId),
+          changes: { configuration: { before: {}, after: { melsecEndpoints: [] } } },
+        }),
+      )
+      expect(audit.totalDocs).toBe(6)
+      await expect(
+        otterMelsecDefaults.down({
+          payload,
+          req: await createLocalReq({}, payload),
+          session: undefined,
+        } as never),
+      ).rejects.toThrow(/not reversible/i)
+    } finally {
+      await payload.delete({ collection: 'otter-runs', id: existingRun.id })
+      await profiles.deleteMany({ _id: { $in: ids } })
       await payload.delete({ collection: 'otter-scanners', id: scanner.id })
       await payload.delete({ collection: 'sites', id: site.id })
     }

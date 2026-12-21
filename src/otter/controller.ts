@@ -528,6 +528,32 @@ const runInput = async (
       400,
     )
   if (configSnapshot.noModbusTcp === false) delete configSnapshot.noModbusTcp
+  const melsecEndpoints = Array.isArray(configSnapshot.melsecEndpoints)
+    ? configSnapshot.melsecEndpoints
+    : []
+  const melsecDisabled = configSnapshot.noProtocols === true || configSnapshot.noMelsec === true
+  delete configSnapshot.noMelsec
+  if (melsecDisabled) {
+    delete configSnapshot.melsec
+    delete configSnapshot.melsecEndpoints
+  } else if (configSnapshot.melsec === true) {
+    if (!Array.isArray(scanner.capabilities) || !scanner.capabilities.includes('melsec-sweep-v1'))
+      throw new APIError(
+        'MELSEC target discovery requires an Otter scanner that supports the melsec-sweep-v1 capability.',
+        400,
+      )
+    if (melsecEndpoints.length === 0) delete configSnapshot.melsecEndpoints
+  } else if (melsecEndpoints.length === 0) {
+    delete configSnapshot.melsecEndpoints
+    delete configSnapshot.melsec
+  } else if (!Array.isArray(scanner.capabilities) || !scanner.capabilities.includes('melsec-v1')) {
+    throw new APIError(
+      'MELSEC endpoints require an Otter scanner that supports the melsec-v1 capability.',
+      400,
+    )
+  } else {
+    delete configSnapshot.melsec
+  }
   if (
     configSnapshot.selfReport === true &&
     (!Array.isArray(scanner.capabilities) ||

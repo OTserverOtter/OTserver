@@ -11,6 +11,7 @@ export const protocolLabels: Record<string, string> = {
   dnp3: 'DNP3',
   'ethernet-ip': 'EtherNet/IP',
   iec61850: 'IEC 61850',
+  melsec: 'MELSEC',
   'micro-otter': 'Micro-Otter',
   'modbus-tcp': 'Modbus TCP',
   netbios: 'NetBIOS',

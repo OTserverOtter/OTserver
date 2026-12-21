@@ -239,6 +239,31 @@ describe('asset network fields', () => {
               if (collection === 'asset-installations') return Promise.resolve({ docs: [] })
               if (collection === 'topology-links')
                 return Promise.resolve({ docs: [], totalPages: 2 })
+              if (
+                collection === 'asset-observations' &&
+                (!select || (select.raw && !select.source))
+              )
+                return Promise.resolve({
+                  docs: [
+                    {
+                      id: 'melsec-observation',
+                      source: 'melsec',
+                      observedAt: '2026-08-08T10:00:00.000Z',
+                      quality: 'medium',
+                      raw: {
+                        family: 'MELSEC-Q',
+                        listeners: [
+                          { address: '192.0.2.10', port: 6000, transport: 'udp' },
+                          { address: '192.0.2.10', port: 5001, transport: 'tcp' },
+                        ],
+                        modelCode: '0263',
+                        modelName: 'Q02UCPU',
+                        modelScope: 'destination-module',
+                        vendor: 'Mitsubishi Electric',
+                      },
+                    },
+                  ],
+                })
               if (collection === 'asset-observations' && select?.interfaces) {
                 portObservationQueries.push({ limit, select, sort, where })
                 return Promise.resolve({
@@ -489,7 +514,18 @@ describe('asset network fields', () => {
     const discoveryView = await AssetView({ ...props, searchParams: { tab: 'discovery' } })
     const discoveryHTML = renderToStaticMarkup(createElement(() => discoveryView))
     expect(discoveryHTML).toContain('<h2>Discovery evidence</h2>')
+    expect(discoveryHTML).toContain(
+      'MELSEC destination module: Mitsubishi Electric · MELSEC-Q · Q02UCPU · 0263',
+    )
     expect(discoveryHTML).not.toContain('<h2>Change history</h2>')
+
+    const hardwareView = await AssetView({ ...props, searchParams: { tab: 'hardware' } })
+    const hardwareHTML = renderToStaticMarkup(createElement(() => hardwareView))
+    expect(hardwareHTML).toContain('<dt>Model</dt><dd>SIMATIC S7-1500</dd>')
+    expect(hardwareHTML).toContain('<h2>Recent MELSEC destination module reports</h2>')
+    expect(hardwareHTML).toContain('<dt>Manufacturer</dt><dd>Mitsubishi Electric</dd>')
+    expect(hardwareHTML).toContain('Q02UCPU')
+    expect(hardwareHTML).toContain('UDP 192.0.2.10:6000')
 
     const connectedView = await AssetView({ ...props, searchParams: { tab: 'connected' } })
     const connectedHTML = renderToStaticMarkup(createElement(() => connectedView))
@@ -511,6 +547,12 @@ describe('asset network fields', () => {
     expect(portsHTML).toContain('VLANs')
     expect(portsHTML).not.toContain('Stale interface')
     expect(portsHTML).not.toContain('Stale uplink')
+    expect(portsHTML).toContain('<h2>Recent MELSEC destination module reports</h2>')
+    expect(portsHTML).toContain('Q02UCPU')
+    expect(portsHTML).toContain('<dt>Manufacturer</dt><dd>Mitsubishi Electric</dd>')
+    expect(portsHTML).toContain(
+      '<dt>Listeners</dt><dd>UDP 192.0.2.10:6000, TCP 192.0.2.10:5001</dd>',
+    )
     expect(portsHTML).toContain('<h2>PROFINET device ports</h2>')
     expect(portsHTML).toContain('X2')
     expect(portsHTML).not.toContain('X0')

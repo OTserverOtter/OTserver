@@ -1169,6 +1169,35 @@ export const OtterProfiles: CollectionConfig = {
                       },
                     },
                     {
+                      name: 'noMelsec',
+                      type: 'checkbox',
+                      defaultValue: false,
+                      label: 'Disable MELSEC',
+                      admin: {
+                        description:
+                          'Disables all MELSEC probing, including bulk discovery and explicitly configured endpoints, without clearing the saved endpoint list.',
+                      },
+                    },
+                    {
+                      name: 'melsec',
+                      type: 'checkbox',
+                      defaultValue: false,
+                      label: 'Enable MELSEC',
+                      admin: {
+                        description:
+                          'Probes every eligible target on the built-in TCP and UDP candidate ports for read-only MELSEC device identification. Explicit endpoints replace the candidates for their target.',
+                      },
+                    },
+                    {
+                      name: 'melsecEndpoints',
+                      type: 'json',
+                      label: 'MELSEC endpoints',
+                      admin: {
+                        description:
+                          'Optional JSON array of explicit tcp://IPv4:PORT or udp://IPv4:PORT endpoints. At most 32, one per IPv4 address, within configured targets. Requires scanner capability melsec-v1.',
+                      },
+                    },
+                    {
                       name: 'noNetbios',
                       type: 'checkbox',
                       defaultValue: false,

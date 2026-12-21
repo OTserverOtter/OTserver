@@ -1987,6 +1987,168 @@ describe('Otter management controller', () => {
           configuration: {
             targets: ['192.0.2.10'],
             interface: 'eth0',
+            noMelsec: false,
+            melsecEndpoints: ['tcp://192.0.2.10:5007'],
+          },
+        },
+        overrideAccess: false,
+        user,
+      })
+      await expect(
+        runOtterNow(
+          await request('/otter/v1/runs', {
+            body: { scannerID, profileID: profile.id },
+            token: `JWT ${login.token}`,
+          }),
+        ),
+      ).rejects.toMatchObject({ status: 400 })
+      await payload.update({
+        collection: 'otter-scanners',
+        context: { otterScannerUpdate: true },
+        data: { capabilities: ['scan-v2', 'controller-v1', 'melsec-v1'] },
+        id: scannerID!,
+        overrideAccess: true,
+      })
+      const melsecRun = await runOtterNow(
+        await request('/otter/v1/runs', {
+          body: { scannerID, profileID: profile.id },
+          token: `JWT ${login.token}`,
+        }),
+      )
+      const melsecRunID = ((await melsecRun.json()) as { id: string }).id
+      const melsecSnapshot = await payload.findByID({
+        collection: 'otter-runs',
+        id: melsecRunID,
+        depth: 0,
+      })
+      expect(melsecSnapshot.configSnapshot).toHaveProperty('melsecEndpoints', [
+        'tcp://192.0.2.10:5007',
+      ])
+      expect(melsecSnapshot.configSnapshot).not.toHaveProperty('noMelsec')
+      await payload.delete({ collection: 'otter-runs', id: melsecRunID })
+      await payload.update({
+        collection: 'otter-profiles',
+        id: profile.id,
+        data: {
+          configuration: {
+            targets: ['192.0.2.10'],
+            interface: 'eth0',
+            melsec: true,
+            melsecEndpoints: [],
+          },
+        },
+        overrideAccess: false,
+        user,
+      })
+      await expect(
+        runOtterNow(
+          await request('/otter/v1/runs', {
+            body: { scannerID, profileID: profile.id },
+            token: `JWT ${login.token}`,
+          }),
+        ),
+      ).rejects.toMatchObject({ status: 400 })
+      await payload.update({
+        collection: 'otter-scanners',
+        context: { otterScannerUpdate: true },
+        data: { capabilities: ['scan-v2', 'controller-v1', 'melsec-sweep-v1'] },
+        id: scannerID!,
+        overrideAccess: true,
+      })
+      const melsecSweepRun = await runOtterNow(
+        await request('/otter/v1/runs', {
+          body: { scannerID, profileID: profile.id },
+          token: `JWT ${login.token}`,
+        }),
+      )
+      const melsecSweepRunID = ((await melsecSweepRun.json()) as { id: string }).id
+      const melsecSweepSnapshot = await payload.findByID({
+        collection: 'otter-runs',
+        id: melsecSweepRunID,
+        depth: 0,
+      })
+      expect(melsecSweepSnapshot.configSnapshot).toHaveProperty('melsec', true)
+      expect(melsecSweepSnapshot.configSnapshot).not.toHaveProperty('melsecEndpoints')
+      await payload.delete({ collection: 'otter-runs', id: melsecSweepRunID })
+      await payload.update({
+        collection: 'otter-profiles',
+        id: profile.id,
+        data: {
+          configuration: {
+            targets: ['192.0.2.10'],
+            noMelsec: true,
+            melsecEndpoints: ['tcp://192.0.2.10:5007'],
+          },
+        },
+        overrideAccess: false,
+        user,
+      })
+      await payload.update({
+        collection: 'otter-scanners',
+        context: { otterScannerUpdate: true },
+        data: { capabilities: [] },
+        id: scannerID!,
+        overrideAccess: true,
+      })
+      const disabledMelsecRun = await runOtterNow(
+        await request('/otter/v1/runs', {
+          body: { scannerID, profileID: profile.id },
+          token: `JWT ${login.token}`,
+        }),
+      )
+      const disabledMelsecRunID = ((await disabledMelsecRun.json()) as { id: string }).id
+      const disabledMelsecSnapshot = await payload.findByID({
+        collection: 'otter-runs',
+        id: disabledMelsecRunID,
+        depth: 0,
+      })
+      expect(disabledMelsecSnapshot.configSnapshot).not.toHaveProperty('melsecEndpoints')
+      expect(disabledMelsecSnapshot.configSnapshot).not.toHaveProperty('noMelsec')
+      expect(
+        (
+          await payload.findByID({
+            collection: 'otter-profiles',
+            id: profile.id,
+            depth: 0,
+          })
+        ).configuration,
+      ).toHaveProperty('melsecEndpoints', ['tcp://192.0.2.10:5007'])
+      await payload.delete({ collection: 'otter-runs', id: disabledMelsecRunID })
+      await payload.update({
+        collection: 'otter-profiles',
+        id: profile.id,
+        data: {
+          configuration: {
+            targets: ['192.0.2.10'],
+            noProtocols: true,
+            melsecEndpoints: ['tcp://192.0.2.10:5007'],
+          },
+        },
+        overrideAccess: false,
+        user,
+      })
+      const noProtocolsMelsecRun = await runOtterNow(
+        await request('/otter/v1/runs', {
+          body: { scannerID, profileID: profile.id },
+          token: `JWT ${login.token}`,
+        }),
+      )
+      const noProtocolsMelsecRunID = ((await noProtocolsMelsecRun.json()) as { id: string }).id
+      const noProtocolsMelsecSnapshot = await payload.findByID({
+        collection: 'otter-runs',
+        id: noProtocolsMelsecRunID,
+        depth: 0,
+      })
+      expect(noProtocolsMelsecSnapshot.configSnapshot).not.toHaveProperty('melsecEndpoints')
+      expect(noProtocolsMelsecSnapshot.configSnapshot).not.toHaveProperty('noMelsec')
+      await payload.delete({ collection: 'otter-runs', id: noProtocolsMelsecRunID })
+      await payload.update({
+        collection: 'otter-profiles',
+        id: profile.id,
+        data: {
+          configuration: {
+            targets: ['192.0.2.10'],
+            interface: 'eth0',
             noSnmp: false,
             noCdp: false,
             noIoLink: false,

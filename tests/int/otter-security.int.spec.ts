@@ -207,6 +207,9 @@ describe('Otter security and scheduling boundaries', () => {
         disablePnEpm: true,
         noIoLink: true,
         noModbusTcp: true,
+        noMelsec: true,
+        melsec: true,
+        melsecEndpoints: ['tcp://192.0.2.10:5007', 'udp://192.0.2.11:5007'],
         selfReport: true,
         noSnmp: true,
         noSmb: true,
@@ -223,6 +226,9 @@ describe('Otter security and scheduling boundaries', () => {
       disablePnEpm: true,
       noIoLink: true,
       noModbusTcp: true,
+      noMelsec: true,
+      melsec: true,
+      melsecEndpoints: ['tcp://192.0.2.10:5007', 'udp://192.0.2.11:5007'],
       selfReport: true,
       noSmb: true,
       noRpc: true,
@@ -248,6 +254,12 @@ describe('Otter security and scheduling boundaries', () => {
     expect(() =>
       validateOtterConfiguration({ targets: ['192.0.2.1'], noModbusTcp: 'false' }),
     ).toThrow(/boolean/i)
+    expect(() => validateOtterConfiguration({ targets: ['192.0.2.1'], noMelsec: 'false' })).toThrow(
+      /boolean/i,
+    )
+    expect(() => validateOtterConfiguration({ targets: ['192.0.2.1'], melsec: 'true' })).toThrow(
+      /boolean/i,
+    )
     expect(() =>
       validateOtterConfiguration({ targets: ['192.0.2.1'], selfReport: 'true' }),
     ).toThrow(/boolean/i)
@@ -258,6 +270,76 @@ describe('Otter security and scheduling boundaries', () => {
     expect(() => validateOtterConfiguration({ targets: ['192.0.2.1'], sourceMac: 'bad' })).toThrow(
       /MAC/i,
     )
+    expect(() =>
+      validateOtterConfiguration({
+        targets: ['192.0.2.0/24'],
+        melsecEndpoints: ['tcp://192.0.3.10:5007'],
+      }),
+    ).toThrow(/MELSEC endpoints/i)
+    expect(() =>
+      validateOtterConfiguration({
+        targets: ['192.0.2.0/24'],
+        melsecEndpoints: ['tcp://192.0.2.10:5007', 'udp://192.0.2.10:5007'],
+      }),
+    ).toThrow(/MELSEC endpoints/i)
+    expect(() =>
+      validateOtterConfiguration({
+        targets: ['192.0.2.0/24'],
+        melsecEndpoints: ['tcp://192.0.2.10:0'],
+      }),
+    ).toThrow(/MELSEC endpoints/i)
+    expect(() =>
+      validateOtterConfiguration({
+        targets: ['192.0.2.0/24'],
+        melsecEndpoints: ['tcp://192.0.2.0:5007'],
+      }),
+    ).toThrow(/MELSEC endpoints/i)
+    expect(() =>
+      validateOtterConfiguration({
+        targets: ['192.0.2.0/24', '192.0.2.255'],
+        melsecEndpoints: ['tcp://192.0.2.255:5007'],
+      }),
+    ).toThrow(/MELSEC endpoints/i)
+    expect(
+      validateOtterConfiguration({
+        targets: ['192.0.2.254/31'],
+        melsecEndpoints: ['tcp://192.0.2.255:5007'],
+      }),
+    ).toMatchObject({ melsecEndpoints: ['tcp://192.0.2.255:5007'] })
+    expect(
+      validateOtterConfiguration({
+        targets: ['192.0.2.0/24', '192.0.2.0'],
+        melsecEndpoints: ['tcp://192.0.2.0:5007'],
+      }),
+    ).toMatchObject({ melsecEndpoints: ['tcp://192.0.2.0:5007'] })
+    expect(
+      validateOtterConfiguration({
+        targets: ['192.0.2.0/31', '192.0.2.8/32'],
+        melsecEndpoints: ['tcp://192.0.2.0:5007', 'udp://192.0.2.8:5007'],
+      }),
+    ).toMatchObject({
+      melsecEndpoints: ['tcp://192.0.2.0:5007', 'udp://192.0.2.8:5007'],
+    })
+    for (const address of ['224.0.0.1', '239.255.255.255', '255.255.255.255', '0.0.0.0']) {
+      expect(() =>
+        validateOtterConfiguration({
+          targets: [address],
+          melsecEndpoints: [`tcp://${address}:5007`],
+        }),
+      ).toThrow(/MELSEC endpoints/i)
+    }
+    expect(() =>
+      validateOtterConfiguration({
+        targets: ['192.0.2.0/24'],
+        melsecEndpoints: ['tcp://192.0.2.10:5007\n'],
+      }),
+    ).toThrow(/MELSEC endpoints/i)
+    expect(() =>
+      validateOtterConfiguration({
+        targets: ['192.0.2.0/24'],
+        melsecEndpoints: ['tcp://192.0.2.010:5007'],
+      }),
+    ).toThrow(/MELSEC endpoints/i)
     expect(() => validateOtterConfiguration({ targets: ['192.0.2.1'], opcuaPorts: [0] })).toThrow(
       /ports/i,
     )
