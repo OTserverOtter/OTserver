@@ -26,6 +26,9 @@ const otterMicroOtterDefaults = migrations.find(
 const otterMelsecDefaults = migrations.find(
   ({ name }) => name === '20261220_090000_otter_melsec_defaults',
 )!
+const otterDpwsDefaults = migrations.find(
+  ({ name }) => name === '20261223_090000_otter_dpws_defaults',
+)!
 const legacyMigrations = migrations.filter(
   (migration) =>
     migration !== otterProtocolDefaults &&
@@ -34,6 +37,7 @@ const legacyMigrations = migrations.filter(
     migration !== otterSelfReportDefaults &&
     migration !== otterMicroOtterDefaults &&
     migration !== otterMelsecDefaults &&
+    migration !== otterDpwsDefaults &&
     migration.name !== '20261206_120000_vulnerability_applicability' &&
     migration.name !== '20261206_180000_potential_vulnerability_count' &&
     migration.name !== '20261206_200000_csaf_all_versions',
@@ -991,6 +995,144 @@ describe('Otter Micro-Otter defaults migration', () => {
       )
       await expect(
         otterMicroOtterDefaults.down({
+          payload,
+          req: await createLocalReq({}, payload),
+          session: undefined,
+        } as never),
+      ).rejects.toThrow(/not reversible/i)
+    } finally {
+      await payload.delete({ collection: 'otter-runs', id: existingRun.id })
+      await payload.delete({ collection: 'otter-profiles', id: freshProfile.id })
+      await profiles.deleteMany({ _id: { $in: ids } })
+      await payload.delete({ collection: 'users', id: admin.id })
+      await payload.delete({ collection: 'otter-scanners', id: scanner.id })
+      await payload.delete({ collection: 'sites', id: site.id })
+    }
+  })
+
+  it('backfills unset Otter DPWS defaults to disabled without altering explicit settings or snapshots', async () => {
+    const site = await payload.create({
+      collection: 'sites',
+      data: { name: `Otter DPWS migration ${randomUUID()}`, type: await siteTypeID(payload) },
+      overrideAccess: true,
+    })
+    const scanner = await payload.create({
+      collection: 'otter-scanners',
+      context: { otterScannerUpdate: true },
+      data: { name: 'Otter DPWS migration scanner', site: site.id },
+      overrideAccess: true,
+    })
+    const admin = await payload.create({
+      collection: 'users',
+      data: {
+        email: `otter-dpws-migration-${randomUUID()}@example.test`,
+        name: 'Otter DPWS migration admin',
+        password: randomUUID(),
+        role: (await ensureAdminRole(payload)).id,
+      },
+    })
+    const profiles = payload.db.collections['otter-profiles'].collection
+    const ObjectId = payload.db.connection.base.Types.ObjectId
+    const targets = ['192.0.2.1']
+    const legacy = await profiles.insertOne({
+      configuration: { targets, noSnmp: true },
+      name: 'Legacy DPWS configuration',
+      scanner: new ObjectId(scanner.id),
+      site: new ObjectId(site.id),
+    })
+    const explicitNull = await profiles.insertOne({
+      configuration: { targets, noDpws: null },
+      name: 'Null DPWS configuration',
+      scanner: new ObjectId(scanner.id),
+      site: new ObjectId(site.id),
+    })
+    const explicitFalse = await profiles.insertOne({
+      configuration: { targets, noDpws: false },
+      name: 'Enabled DPWS configuration',
+      scanner: new ObjectId(scanner.id),
+      site: new ObjectId(site.id),
+    })
+    const existingRun = await payload.create({
+      collection: 'otter-runs',
+      data: {
+        configSnapshot: { name: 'Legacy snapshot', targets },
+        name: 'Existing run before DPWS migration',
+        scanner: scanner.id,
+        site: site.id,
+        status: 'completed',
+      },
+      overrideAccess: true,
+    })
+    const freshProfile = await payload.create({
+      collection: 'otter-profiles',
+      data: {
+        configuration: { targets },
+        name: 'Fresh DPWS profile',
+        scanner: scanner.id,
+        site: site.id,
+      },
+      overrideAccess: true,
+      user: admin,
+    })
+    expect(freshProfile.configuration).toMatchObject({ noDpws: false })
+    const ids = [legacy.insertedId, explicitNull.insertedId, explicitFalse.insertedId]
+    try {
+      await payload.db.migrate({ migrations: [otterDpwsDefaults] as never })
+      for (const [index, expected] of [
+        { targets, noSnmp: true, noDpws: true },
+        { targets, noDpws: true },
+        { targets, noDpws: false },
+      ].entries()) {
+        expect(
+          await payload.findByID({
+            collection: 'otter-profiles',
+            id: String(ids[index]),
+            depth: 0,
+          }),
+        ).toMatchObject({ configuration: expected })
+      }
+      expect(
+        (
+          await payload.findByID({
+            collection: 'otter-runs',
+            id: existingRun.id,
+            depth: 0,
+          })
+        ).configSnapshot,
+      ).toEqual({ name: 'Legacy snapshot', targets })
+
+      const audit = await payload.find({
+        collection: 'audit-logs',
+        depth: 0,
+        where: {
+          and: [
+            { actorName: { equals: 'Versioned migration' } },
+            { targetCollection: { equals: 'otter-profiles' } },
+            { site: { equals: site.id } },
+          ],
+        },
+      })
+      expect(audit.totalDocs).toBe(2)
+      expect(audit.docs).toContainEqual(
+        expect.objectContaining({
+          actorName: 'Versioned migration',
+          documentID: String(legacy.insertedId),
+          changes: { configuration: { before: {}, after: { noDpws: true } } },
+        }),
+      )
+      expect(audit.docs).toContainEqual(
+        expect.objectContaining({
+          documentID: String(explicitNull.insertedId),
+          changes: {
+            configuration: {
+              before: { noDpws: null },
+              after: { noDpws: true },
+            },
+          },
+        }),
+      )
+      await expect(
+        otterDpwsDefaults.down({
           payload,
           req: await createLocalReq({}, payload),
           session: undefined,

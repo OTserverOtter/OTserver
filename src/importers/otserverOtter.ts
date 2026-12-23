@@ -11,6 +11,7 @@ import {
 import { normalizeMAC } from '../domain/network'
 import { isSecretField } from '../domain/secretFields'
 import {
+  dpwsEndpointReference,
   endpointEvidence,
   expandPhysicalEvidence,
   serviceEvidence,
@@ -44,6 +45,7 @@ const sources: Record<string, DataQuality> = {
   'beckhoff-ads': 'high',
   cdp: 'medium',
   dnp3: 'medium',
+  dpws: 'high',
   'ethernet-ip': 'high',
   http: 'low',
   https: 'low',
@@ -692,6 +694,7 @@ export const parseOTserverOtter = (input: string): ImportResult => {
     const independentObservations = acceptedWireObservations.filter(
       (observation) => !inventorySources.has(text(observation.source)),
     )
+    const deviceDpwsKey = dpwsEndpointReference(acceptedWireObservations)
     const endpoints = inventorySources.size
       ? [
           ...endpointEvidence({
@@ -703,6 +706,7 @@ export const parseOTserverOtter = (input: string): ImportResult => {
             interfaces: array(device.interfaces).filter(
               (item) => !inventorySources.has(text(record(item).source)),
             ),
+            observations: acceptedWireObservations,
           }).filter(
             (endpoint) =>
               endpoint.interfaceKey ||
@@ -712,7 +716,10 @@ export const parseOTserverOtter = (input: string): ImportResult => {
           ),
           ...inventoryEndpoints,
         ]
-      : endpointEvidence(device)
+      : endpointEvidence({ ...device, observations: acceptedWireObservations })
+    if (deviceDpwsKey && !endpoints.some(({ interfaceKey }) => interfaceKey === deviceDpwsKey)) {
+      endpoints.push({ interfaceKey: deviceDpwsKey, addresses: [], source: 'dpws' })
+    }
     return expandPhysicalEvidence({
       ...preferred,
       macAddress: identity,
@@ -765,21 +772,60 @@ export const parseOTserverOtter = (input: string): ImportResult => {
         importWarnings.push(warning)
       }
     }
+    const unresolvedFields = safeFields(value.fields, '')
+    const unresolvedObservation: ImportedObservation = {
+      fields: unresolvedFields,
+      observedAt: value.observedAt,
+      quality: sources[source],
+      source,
+      raw: value.raw,
+      warnings: unresolvedWarnings,
+    }
     const evidence = expandPhysicalEvidence({
       name: 'Unresolved protocol target',
-      observations: [
-        {
-          fields: safeFields(value.fields, ''),
-          observedAt: value.observedAt,
-          quality: sources[source],
-          source,
-          raw: value.raw,
-          warnings: unresolvedWarnings,
-        },
-      ],
+      observations: [unresolvedObservation],
     }).filter((asset) => asset.identity)
-    if (evidence.length) assets.push(...evidence)
-    else
+    if (evidence.length) {
+      assets.push(...evidence)
+    } else if (source === 'dpws') {
+      const dpwsKey = dpwsEndpointReference([unresolvedObservation])
+      const ipAddress =
+        text(value.ipAddress) ||
+        text(unresolvedFields.ipAddress) ||
+        text(record(record(value.raw).subject).ipAddress)
+      const validIP = ipAddress && isIP(ipAddress) !== 0 ? ipAddress : undefined
+      const subject = record(record(value.raw).subject)
+      const subjectValid =
+        !Object.keys(subject).length ||
+        (subject.kind === 'endpoint' && (!validIP || text(subject.ipAddress) === validIP))
+      if (dpwsKey && subjectValid) {
+        if (validIP && unresolvedFields.ipAddress === undefined)
+          unresolvedFields.ipAddress = validIP
+        assets.push({
+          ...unresolvedFields,
+          name:
+            text(unresolvedFields.name) ||
+            text(unresolvedFields.model) ||
+            text(unresolvedFields.catalogNumber) ||
+            dpwsKey,
+          endpoints: [
+            {
+              interfaceKey: dpwsKey,
+              addresses: validIP ? [{ address: validIP }] : [],
+              source: 'dpws',
+            },
+          ],
+          services: serviceEvidence({ observations: [value] }),
+          observations: [unresolvedObservation],
+        } as ImportedAsset)
+      } else {
+        unresolved.push(
+          unresolvedWarnings.length !== (value.warnings as string[]).length
+            ? { ...value, warnings: unresolvedWarnings }
+            : entry,
+        )
+      }
+    } else
       unresolved.push(
         unresolvedWarnings.length !== (value.warnings as string[]).length
           ? { ...value, warnings: unresolvedWarnings }

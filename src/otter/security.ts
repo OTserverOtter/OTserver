@@ -134,6 +134,7 @@ const configKeys = new Set([
   'noFins',
   'noFox',
   'noDnp3',
+  'noDpws',
   'noIec61850',
   'noNetbios',
   'noSmb',

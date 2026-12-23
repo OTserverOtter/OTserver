@@ -1,7 +1,14 @@
 import { isIP } from 'node:net'
 import { normalizeMAC, validateMACAddress } from '../domain/network'
 import type { ImportedAsset, ImportedObservation } from '../importers/types'
-import { hardwareKey, normalizeIdentity, record, text, type HardwareIdentity } from './keys'
+import {
+  dpwsEndpointKey,
+  hardwareKey,
+  normalizeIdentity,
+  record,
+  text,
+  type HardwareIdentity,
+} from './keys'
 
 export type EndpointEvidence = {
   macAddress?: string
@@ -137,9 +144,29 @@ export const observationIdentity = (
   }
 }
 
+export const dpwsEndpointReference = (
+  observations: Array<ImportedObservation | Record<string, unknown>>,
+): string | undefined => {
+  const keys = new Set<string>()
+  for (const item of observations) {
+    const observation = record(item)
+    if (text(observation.source) !== 'dpws') continue
+    const raw = record(observation.raw)
+    const wsDiscovery = record(raw.wsDiscovery)
+    const host = record(record(raw.relationship).host)
+    const hostEprs = Array.isArray(host.endpointReferences) ? host.endpointReferences : []
+    const key = dpwsEndpointKey(wsDiscovery.endpointReference) || dpwsEndpointKey(hostEprs[0])
+    if (key) keys.add(key)
+  }
+  return keys.size === 1 ? [...keys][0] : undefined
+}
+
 export const endpointEvidence = (device: Record<string, unknown>): EndpointEvidence[] => {
   const endpoints: EndpointEvidence[] = []
   const interfaces = Array.isArray(device.interfaces) ? device.interfaces : []
+  const dpwsKey = dpwsEndpointReference(
+    Array.isArray(device.observations) ? (device.observations as Record<string, unknown>[]) : [],
+  )
   for (const item of interfaces) {
     const value = record(item)
     const macAddress = text(value.macAddress)
@@ -157,16 +184,28 @@ export const endpointEvidence = (device: Record<string, unknown>): EndpointEvide
     })
   }
   const primaryMAC = normalizeMAC(text(device.macAddress))
-  if (!endpoints.some(({ macAddress }) => macAddress === primaryMAC)) {
+  if (primaryMAC && !endpoints.some(({ macAddress }) => macAddress === primaryMAC)) {
     // Device-level IPs have a known MAC only when the v2 device has a single interface.
     const ips = !interfaces.length && Array.isArray(device.ipAddresses) ? device.ipAddresses : []
     endpoints.unshift({
       macAddress: primaryMAC,
+      ...(dpwsKey ? { interfaceKey: dpwsKey } : {}),
       addresses: ips
         .filter((ip): ip is string => typeof ip === 'string' && isIP(ip) !== 0)
         .map((address) => ({ address })),
-      source: 'otserver-otter',
+      source: dpwsKey ? 'dpws' : 'otserver-otter',
     })
+  } else if (dpwsKey) {
+    const primary = endpoints.find(({ macAddress }) => macAddress === primaryMAC)
+    if (primary && !primary.interfaceKey) {
+      primary.interfaceKey = dpwsKey
+    } else if (!endpoints.some(({ interfaceKey }) => interfaceKey === dpwsKey)) {
+      endpoints.push({
+        interfaceKey: dpwsKey,
+        addresses: [],
+        source: 'dpws',
+      })
+    }
   }
   for (const value of Array.isArray(device.macAddresses) ? device.macAddresses : []) {
     const macAddress = text(value)

@@ -862,6 +862,7 @@ export const Assets: CollectionConfig = {
         { label: 'Beckhoff ADS', value: 'beckhoff-ads' },
         { label: 'CDP', value: 'cdp' },
         { label: 'DNP3', value: 'dnp3' },
+        { label: 'DPWS', value: 'dpws' },
         { label: 'EtherNet/IP', value: 'ethernet-ip' },
         { label: 'HTTP', value: 'http' },
         { label: 'HTTPS', value: 'https' },

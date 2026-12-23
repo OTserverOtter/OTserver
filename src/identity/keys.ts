@@ -92,9 +92,52 @@ export const slotUUID = (parentUUID: string, slotPath: string): string => {
 export const scopedKey = (...parts: unknown[]): string =>
   uuidV5(OT_NAMESPACE, JSON.stringify(parts))
 
+const dpwsUuidPattern = /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i
+const dpwsUriSchemePattern = /^[a-z][a-z0-9+.-]*:(.+)$/i
+const placeholderDpwsUuid = /^(?:0{8}-0{4}-0{4}-0{4}-0{12}|f{8}-f{4}-f{4}-f{4}-f{12})$/i
+const placeholderDpwsValue = /^(?:unknown|n\/?a|none|null|default|not-specified)$/i
+
+export const normalizeDpwsEndpointReference = (value: unknown): string | undefined => {
+  const raw = text(value)
+  if (!raw || raw.length > 256 || /[\x00-\x1f\x7f\s]/.test(raw)) return undefined
+  if (dpwsUuidPattern.test(raw)) {
+    const uuid = raw.toLowerCase()
+    return placeholderDpwsUuid.test(uuid) ? undefined : `urn:uuid:${uuid}`
+  }
+  const urnUuid = /^urn:uuid:(.+)$/i.exec(raw)
+  if (urnUuid) {
+    const uuid = urnUuid[1].toLowerCase()
+    if (!dpwsUuidPattern.test(uuid) || placeholderDpwsUuid.test(uuid)) return undefined
+    return `urn:uuid:${uuid}`
+  }
+  const schemeMatch = dpwsUriSchemePattern.exec(raw)
+  if (!schemeMatch) return undefined
+  const colon = raw.indexOf(':')
+  const scheme = raw.slice(0, colon).toLowerCase()
+  const rest = raw.slice(colon + 1)
+  if (!rest || placeholderDpwsValue.test(rest) || /^\/+$/.test(rest)) return undefined
+  return `${scheme}:${rest}`
+}
+
+export const dpwsEndpointKey = (value: unknown): string | undefined => {
+  const normalized = normalizeDpwsEndpointReference(value)
+  return normalized ? `dpws:${normalized}` : undefined
+}
+
+export const isDpwsEndpointKey = (value: unknown): value is `dpws:${string}` =>
+  typeof value === 'string' && value.startsWith('dpws:') && value.length > 5
+
 export const endpointBindingKey = (
   site: string,
   mac: string | undefined,
   asset: string,
   interfaceKey: string,
-) => scopedKey('endpoint', site, mac || ['interface', asset, interfaceKey])
+) =>
+  scopedKey(
+    'endpoint',
+    site,
+    mac ||
+      (isDpwsEndpointKey(interfaceKey)
+        ? ['dpws', interfaceKey]
+        : ['interface', asset, interfaceKey]),
+  )

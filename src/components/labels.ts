@@ -9,6 +9,7 @@ export const protocolLabels: Record<string, string> = {
   bacnet: 'BACnet',
   cdp: 'CDP',
   dnp3: 'DNP3',
+  dpws: 'DPWS',
   'ethernet-ip': 'EtherNet/IP',
   iec61850: 'IEC 61850',
   melsec: 'MELSEC',

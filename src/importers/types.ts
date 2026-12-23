@@ -60,6 +60,7 @@ export const importedProtocols = [
   'beckhoff-ads',
   'cdp',
   'dnp3',
+  'dpws',
   'ethernet-ip',
   'http',
   'https',

@@ -528,6 +528,15 @@ const runInput = async (
       400,
     )
   if (configSnapshot.noModbusTcp === false) delete configSnapshot.noModbusTcp
+  if (
+    configSnapshot.noDpws === true &&
+    (!Array.isArray(scanner.capabilities) || !scanner.capabilities.includes('dpws-v1'))
+  )
+    throw new APIError(
+      'Disabling DPWS / WS-Discovery requires an Otter scanner that supports the dpws-v1 capability.',
+      400,
+    )
+  if (configSnapshot.noDpws === false) delete configSnapshot.noDpws
   const melsecEndpoints = Array.isArray(configSnapshot.melsecEndpoints)
     ? configSnapshot.melsecEndpoints
     : []

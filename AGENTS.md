@@ -246,6 +246,16 @@ The scanner-source fallback is low quality. User-entered import overrides are hu
   snapshots, and require scanner version 0.18.0 or newer when it is `true`.
   `noModbusTcp` disables Modbus TCP discovery; omit its default `false` from run snapshots, and
   require scanner version 0.20.0 or newer when it is `true`.
+  `noDpws` disables active read-only WS-Discovery (UDP/3702) and DPWS metadata exchange; omit its
+  default `false` from run snapshots, and require the `dpws-v1` scanner capability when it is
+  `true`. Map DPWS `ThisModel` (`Manufacturer`, `ModelName`, `ModelNumber`) and `ThisDevice`
+  (`FriendlyName`, `FirmwareVersion`, `SerialNumber`) onto existing asset fields (`vendor`, `model`,
+  `catalogNumber`, `name`, `firmwareVersion`, `serialNumber`) with high quality. Normalize valid
+  DPWS `EndpointReference` URIs (`dpws:<epr>`) into site-scoped `network-endpoints.interfaceKey`
+  endpoint identity for MAC-less and MAC-bearing identity matching and conflict detection without
+  mapping to `assets.uuid` or auto-merging distinct physical assets. Keep `MetadataVersion`,
+  `Types`, `Scopes`, URLs, hosted services, and vendor extensions in raw evidence without promoting
+  `MetadataVersion` to firmware or auto-minting physical serial identity keys.
   New configurations enable MELSEC binary 3E Read Type Name. Send `melsec: true` only to scanners
   with `melsec-sweep-v1` to authorize the target sweep. `melsecEndpoints` overrides listeners by
   IPv4 address; legacy explicit-only probing requires `melsec-v1`. Accept only
@@ -292,8 +302,9 @@ The scanner-source fallback is low quality. User-entered import overrides are hu
   Preserve explicit choices and existing run snapshots. The `20261121_150000_otter_protocol_defaults`
   migration disables unset IO-Link and CDP options, `20261211_120000_otter_modbus_defaults` disables
   unset Modbus TCP options, `20261211_150000_otter_self_report_defaults` sets unset `selfReport`
-  options to `false`, and `20261212_120000_otter_micro_otter_defaults` sets unset `microOtter`
-  options to `false`; back up and run `pnpm migrate` before resuming managed scans. Older scanners
+  options to `false`, `20261212_120000_otter_micro_otter_defaults` sets unset `microOtter`
+  options to `false`, and `20261223_090000_otter_dpws_defaults` sets unset `noDpws` options to
+  `true`; back up and run `pnpm migrate` before resuming managed scans. Older scanners
   must meet the existing minimum version or capability for any gated option used.
   Manual configuration runs require a Yes/No authorization confirmation. Schedules derive their
   scanner and exact site from the selected configuration on save, ignoring supplied scope fields.

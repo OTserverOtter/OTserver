@@ -611,6 +611,7 @@ export interface Asset {
         | 'beckhoff-ads'
         | 'cdp'
         | 'dnp3'
+        | 'dpws'
         | 'ethernet-ip'
         | 'http'
         | 'https'
@@ -745,6 +746,7 @@ export interface VirtualSystem {
         | 'beckhoff-ads'
         | 'cdp'
         | 'dnp3'
+        | 'dpws'
         | 'ethernet-ip'
         | 'http'
         | 'https'
@@ -1384,7 +1386,7 @@ export interface OtterProfile {
      */
     passiveIdle?: boolean | null;
     /**
-     * Disables S7, EtherNet/IP, Modbus TCP, BACnet, FINS, Fox, DNP3, IEC 61850, NetBIOS, SMB, RPC, and OPC UA. ARP, PROFINET, SNMP, LLDP, and CDP are controlled separately.
+     * Disables S7, EtherNet/IP, Modbus TCP, BACnet, FINS, Fox, DNP3, DPWS / WS-Discovery, IEC 61850, NetBIOS, SMB, RPC, and OPC UA. ARP, PROFINET, SNMP, LLDP, and CDP are controlled separately.
      */
     noProtocols?: boolean | null;
     noArp?: boolean | null;
@@ -1400,6 +1402,10 @@ export interface OtterProfile {
     noFins?: boolean | null;
     noFox?: boolean | null;
     noDnp3?: boolean | null;
+    /**
+     * Disables active read-only WS-Discovery (UDP/3702) and DPWS metadata exchange.
+     */
+    noDpws?: boolean | null;
     noIec61850?: boolean | null;
     /**
      * Disables safe read-only Modbus TCP FC 0x2B/0x0E and FC 0x11 device identification on TCP/502.
@@ -3094,6 +3100,7 @@ export interface OtterProfilesSelect<T extends boolean = true> {
         noFins?: T;
         noFox?: T;
         noDnp3?: T;
+        noDpws?: T;
         noIec61850?: T;
         noModbusTcp?: T;
         noMelsec?: T;

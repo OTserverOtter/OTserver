@@ -411,6 +411,227 @@ describe('OTserver Otter importer', () => {
     )
   })
 
+  it('imports DPWS observations onto existing asset fields and retains unmapped metadata in raw evidence', () => {
+    const mac = randomMAC()
+    const file = exportFile(mac, randomMAC())
+    const dpwsObservation = {
+      source: 'dpws',
+      observedAt: '2026-12-23T08:00:00Z',
+      ipAddress: '192.0.2.40',
+      macAddress: mac,
+      fields: {
+        name: 'M580-LINE1',
+        vendor: 'Schneider Electric',
+        model: 'Modicon M580',
+        catalogNumber: 'BMEP582040',
+        firmwareVersion: '4.10',
+        serialNumber: 'SE-M580-001234',
+        protocols: ['dpws'],
+        status: 'online',
+      },
+      raw: {
+        protocol: 'dpws',
+        dpwsVersion: '1.1',
+        wsDiscovery: {
+          version: '1.1',
+          endpointReference: 'urn:uuid:11112222-3333-4444-5555-666677778888',
+          deviceUuid: '11112222-3333-4444-5555-666677778888',
+          types: ['dpws:Device'],
+          scopes: ['http://se.com/line1'],
+          xAddrs: ['http://192.0.2.40:5357/dpws/device'],
+          metadataVersion: '7',
+          resolvedViaResolve: false,
+        },
+        thisModel: {
+          manufacturer: 'Schneider Electric',
+          manufacturerUrl: 'https://www.se.com',
+          modelName: 'Modicon M580',
+          modelNumber: 'BMEP582040',
+          modelUrl: 'https://www.se.com/product/BMEP582040',
+          presentationUrl: 'http://192.0.2.40/',
+          extensions: {},
+        },
+        thisDevice: {
+          friendlyName: 'M580-LINE1',
+          firmwareVersion: '4.10',
+          serialNumber: 'SE-M580-001234',
+          extensions: {},
+        },
+        relationship: {
+          hostedServices: [
+            {
+              serviceId: 'urn:se:service:diagnostics',
+              types: ['se:DiagnosticsService'],
+              endpointReferences: ['http://192.0.2.40:5357/diag'],
+            },
+          ],
+        },
+        listeners: [
+          { address: '192.0.2.40', transport: 'udp', port: 3702, route: [] },
+          { address: '192.0.2.40', transport: 'tcp', port: 5357, route: [] },
+        ],
+        serialClaim: {
+          scope: 'device',
+          issuer: 'Schneider Electric',
+          original: 'SE-M580-001234',
+          encoding: 'protocol-text',
+          normalizationVersion: 1,
+        },
+      },
+      warnings: [],
+    }
+    const imported = parseOTserverOtter(
+      JSON.stringify({
+        ...file,
+        devices: [
+          {
+            ...file.devices[0],
+            ipAddresses: ['192.0.2.40'],
+            observations: [dpwsObservation],
+          },
+        ],
+      }),
+    )
+    expect(imported.assets).toHaveLength(1)
+    const asset = imported.assets[0]
+    expect(asset).toMatchObject({
+      macAddress: mac,
+      name: 'M580-LINE1',
+      vendor: 'Schneider Electric',
+      model: 'Modicon M580',
+      catalogNumber: 'BMEP582040',
+      firmwareVersion: '4.10',
+      serialNumber: 'SE-M580-001234',
+      protocols: ['dpws'],
+      status: 'online',
+    })
+    expect(asset.identity).toBeUndefined()
+    // When SNMP already provides an interface key, DPWS EPR is preserved as a companion endpoint anchor.
+    expect(asset.endpoints).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          macAddress: mac,
+          interfaceKey: 'ifIndex:1',
+          source: 'snmp',
+        }),
+        expect.objectContaining({
+          interfaceKey: 'dpws:urn:uuid:11112222-3333-4444-5555-666677778888',
+          source: 'dpws',
+          addresses: [],
+        }),
+      ]),
+    )
+    // Without SNMP interfaces, DPWS EPR becomes the primary MAC endpoint's interfaceKey directly.
+    const dpwsOnly = parseOTserverOtter(
+      JSON.stringify({
+        ...file,
+        devices: [
+          {
+            ...file.devices[0],
+            interfaces: [],
+            ipAddresses: ['192.0.2.40'],
+            observations: [dpwsObservation],
+          },
+        ],
+      }),
+    )
+    expect(dpwsOnly.assets[0].endpoints).toEqual([
+      expect.objectContaining({
+        macAddress: mac,
+        interfaceKey: 'dpws:urn:uuid:11112222-3333-4444-5555-666677778888',
+        source: 'dpws',
+        addresses: [{ address: '192.0.2.40' }],
+      }),
+    ])
+    expect(asset.observations?.[0]).toMatchObject({
+      source: 'dpws',
+      quality: 'high',
+    })
+    expect(asset.services).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          address: '192.0.2.40',
+          transport: 'udp',
+          port: 3702,
+          protocol: 'dpws',
+        }),
+        expect.objectContaining({
+          address: '192.0.2.40',
+          transport: 'tcp',
+          port: 5357,
+          protocol: 'dpws',
+        }),
+      ]),
+    )
+
+    // MAC-less DPWS in unresolved with valid EPR promotes using EndpointReference as endpoint identity;
+    // placeholder/missing EPR remains unresolved.
+    const maclessImported = parseOTserverOtter(
+      JSON.stringify({
+        ...file,
+        devices: [],
+        unresolved: [
+          {
+            source: 'dpws',
+            observedAt: '2026-12-23T08:00:00Z',
+            ipAddress: '192.0.2.41',
+            fields: {
+              name: 'M580-ROUTED',
+              vendor: 'Schneider Electric',
+              model: 'Modicon M580',
+              catalogNumber: 'BMEP582040',
+              protocols: ['dpws'],
+              status: 'online',
+            },
+            raw: {
+              protocol: 'dpws',
+              subject: { kind: 'endpoint', ipAddress: '192.0.2.41' },
+              wsDiscovery: {
+                endpointReference: 'urn:uuid:33333333-4444-5555-6666-777777777777',
+              },
+              listeners: [
+                { address: '192.0.2.41', transport: 'udp', port: 3702, route: [] },
+                { address: '192.0.2.41', transport: 'tcp', port: 5357, route: [] },
+              ],
+            },
+            warnings: [],
+          },
+          {
+            source: 'dpws',
+            observedAt: '2026-12-23T08:00:00Z',
+            ipAddress: '192.0.2.42',
+            fields: { name: 'NO-EPR', protocols: ['dpws'] },
+            raw: {
+              protocol: 'dpws',
+              wsDiscovery: {
+                endpointReference: 'urn:uuid:00000000-0000-0000-0000-000000000000',
+              },
+            },
+            warnings: [],
+          },
+        ],
+      }),
+    )
+    expect(maclessImported.assets).toHaveLength(1)
+    expect(maclessImported.unresolved).toHaveLength(1)
+    expect(maclessImported.assets[0]).toMatchObject({
+      name: 'M580-ROUTED',
+      vendor: 'Schneider Electric',
+      model: 'Modicon M580',
+      catalogNumber: 'BMEP582040',
+      ipAddress: '192.0.2.41',
+      endpoints: [
+        {
+          interfaceKey: 'dpws:urn:uuid:33333333-4444-5555-6666-777777777777',
+          addresses: [{ address: '192.0.2.41' }],
+          source: 'dpws',
+        },
+      ],
+    })
+    expect(maclessImported.assets[0].macAddress).toBeUndefined()
+    expect(maclessImported.assets[0].identity).toBeUndefined()
+  })
+
   it('imports MELSEC observations as scoped protocol evidence without promoting identity', () => {
     const file = exportFile(randomMAC(), randomMAC())
     const fields = { vendor: 'Mitsubishi Electric', model: 'R08CPU', protocols: ['s7'] }

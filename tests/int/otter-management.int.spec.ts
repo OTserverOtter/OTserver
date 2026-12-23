@@ -1979,6 +1979,7 @@ describe('Otter management controller', () => {
         depth: 0,
       })
       expect(modbusSnapshot.configSnapshot).toHaveProperty('noModbusTcp', true)
+      expect(modbusSnapshot.configSnapshot).not.toHaveProperty('noDpws')
       await payload.delete({ collection: 'otter-runs', id: modbusRunID })
       await payload.update({
         collection: 'otter-profiles',
@@ -1987,6 +1988,57 @@ describe('Otter management controller', () => {
           configuration: {
             targets: ['192.0.2.10'],
             interface: 'eth0',
+            noModbusTcp: false,
+            noDpws: true,
+          },
+        },
+        overrideAccess: false,
+        user,
+      })
+      await expect(
+        runOtterNow(
+          await request('/otter/v1/runs', {
+            body: { scannerID, profileID: profile.id },
+            token: `JWT ${login.token}`,
+          }),
+        ),
+      ).rejects.toMatchObject({ status: 400 })
+      await payload.update({
+        collection: 'otter-scanners',
+        context: { otterScannerUpdate: true },
+        data: { capabilities: ['scan-v2', 'controller-v1', 'dpws-v1'] },
+        id: scannerID!,
+        overrideAccess: true,
+      })
+      const dpwsRun = await runOtterNow(
+        await request('/otter/v1/runs', {
+          body: { scannerID, profileID: profile.id },
+          token: `JWT ${login.token}`,
+        }),
+      )
+      const dpwsRunID = ((await dpwsRun.json()) as { id: string }).id
+      const dpwsSnapshot = await payload.findByID({
+        collection: 'otter-runs',
+        id: dpwsRunID,
+        depth: 0,
+      })
+      expect(dpwsSnapshot.configSnapshot).toHaveProperty('noDpws', true)
+      await payload.delete({ collection: 'otter-runs', id: dpwsRunID })
+      await payload.update({
+        collection: 'otter-scanners',
+        context: { otterScannerUpdate: true },
+        data: { capabilities: ['scan-v2', 'controller-v1'] },
+        id: scannerID!,
+        overrideAccess: true,
+      })
+      await payload.update({
+        collection: 'otter-profiles',
+        id: profile.id,
+        data: {
+          configuration: {
+            targets: ['192.0.2.10'],
+            interface: 'eth0',
+            noDpws: false,
             noMelsec: false,
             melsecEndpoints: ['tcp://192.0.2.10:5007'],
           },
