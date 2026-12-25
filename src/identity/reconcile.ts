@@ -402,6 +402,7 @@ export const bindImportedIdentity = async (
     if (current?.asset && (await removeOrphanedBindings(idOf(current.asset), req)))
       current = undefined
     if (!current && isDpwsEndpointKey(endpoint.interfaceKey)) {
+      const dpwsInterfaceKey = endpoint.interfaceKey
       const byDpws = await req.payload.find({
         collection: 'network-endpoints',
         depth: 0,
@@ -411,7 +412,7 @@ export const bindImportedIdentity = async (
         where: {
           and: [
             { site: { equals: site } },
-            { interfaceKey: { equals: endpoint.interfaceKey } },
+            { interfaceKey: { equals: dpwsInterfaceKey } },
             { endedAt: { exists: false } },
           ],
         },
@@ -429,7 +430,7 @@ export const bindImportedIdentity = async (
             confidence: 2,
             reason:
               'An observed DPWS EndpointReference is already associated with another physical asset.',
-            evidence: { endpointReference: endpoint.interfaceKey },
+            evidence: { endpointReference: dpwsInterfaceKey },
           },
           req,
         )
@@ -440,20 +441,11 @@ export const bindImportedIdentity = async (
           // MAC-less DPWS rescan of an asset whose MAC endpoint is already known: preserve the MAC.
           current = existingDpws
           endpoint = { ...endpoint, macAddress: existingDpws.macAddress }
-          bindingKey = endpointBindingKey(
-            site,
-            existingDpws.macAddress,
-            asset.id,
-            endpoint.interfaceKey || '',
-          )
+          bindingKey = endpointBindingKey(site, existingDpws.macAddress, asset.id, dpwsInterfaceKey)
         } else if (endpoint.macAddress && !existingDpws.macAddress) {
           // Upgrade the previously MAC-less DPWS endpoint in place with the discovered MAC.
           current = existingDpws
-        } else if (
-          endpoint.macAddress &&
-          existingDpws.macAddress &&
-          endpoint.macAddress !== existingDpws.macAddress
-        ) {
+        } else {
           // Keep the unique DPWS key on the original endpoint while binding the additional MAC.
           endpoint = { ...endpoint, interfaceKey: undefined }
         }

@@ -16,10 +16,13 @@ import { identityAction, migrateIdentity, performIdentityAction } from '@/identi
 import { idOf } from '@/identity/access'
 import { assetHistoryScope } from '@/identity/relationships'
 import {
+  bindImportedIdentity,
+  resolveImportedIdentity,
   suggestAdjacentInterfaces,
   suggestAttachmentChange,
   suggestSharedLldpChassis,
 } from '@/identity/reconcile'
+import { inTransaction } from '@/integrations/payload/transactions'
 import { findAssemblyVulnerabilities } from '@/vulnerabilities/match'
 import { parseOTserverOtter } from '@/importers/otserverOtter'
 import DeviceIdentity from '@/components/DeviceIdentity'
@@ -2456,5 +2459,629 @@ describe('device identity', () => {
     expect(
       (await payload.findByID({ collection: 'assets', id: dpwsAsset.id, depth: 0 })).name,
     ).toBe('M580-DPWS')
+  }, 60000)
+
+  it('handles dual-NIC DPWS endpoints, SNMP companion anchors, manual upgrades, conflicts, and orphan cleanup', async () => {
+    const siteID = await site()
+    const dpwsScan = (
+      observedAt: string,
+      options: { devices?: unknown[]; unresolved?: unknown[] },
+    ) => ({
+      format: 'otserver-scan',
+      schemaVersion: 2,
+      scanner: { name: 'OTserver Otter', version: '0.21.0' },
+      scan: {
+        id: randomUUID(),
+        startedAt: observedAt,
+        finishedAt: observedAt,
+        targets: ['192.0.2.0/24'],
+        interface: { id: 'eth0', name: 'eth0', macAddress: '02:00:00:00:00:01' },
+      },
+      devices: options.devices || [],
+      links: [],
+      unresolved: options.unresolved || [],
+      warnings: [],
+      errors: [],
+    })
+    const dpwsObs = (
+      observedAt: string,
+      ip: string,
+      epr: string,
+      macAddress?: string,
+      extraFields: Record<string, unknown> = {},
+    ) => ({
+      source: 'dpws',
+      observedAt,
+      ipAddress: ip,
+      ...(macAddress ? { macAddress } : {}),
+      fields: {
+        name: 'M580-HOST',
+        vendor: 'Schneider Electric',
+        model: 'Modicon M580',
+        protocols: ['dpws'],
+        status: 'online',
+        ...extraFields,
+      },
+      raw: {
+        protocol: 'dpws',
+        dpwsVersion: '1.1',
+        observationId: randomUUID(),
+        subject: macAddress ? { kind: 'device', macAddress } : { kind: 'endpoint', ipAddress: ip },
+        wsDiscovery: { version: '1.1', endpointReference: epr },
+      },
+      warnings: [],
+    })
+    const snmpObs = (observedAt: string, ip: string, macAddress: string) => ({
+      source: 'snmp',
+      observedAt,
+      ipAddress: ip,
+      macAddress,
+      fields: {
+        name: 'SNMP-HOST',
+        protocols: ['snmp'],
+        status: 'online',
+      },
+      raw: {
+        observationId: randomUUID(),
+        subject: { kind: 'device', macAddress },
+      },
+      warnings: [],
+    })
+    const cipObs = (
+      observedAt: string,
+      ip: string,
+      macAddress: string,
+      hardwareSerial: string,
+    ) => ({
+      source: 'ethernet-ip',
+      observedAt,
+      ipAddress: ip,
+      macAddress,
+      fields: {
+        vendor: 'Rockwell Automation',
+        model: '1756-EN2T',
+        serialNumber: hardwareSerial,
+        ipAddress: ip,
+        macAddress,
+        protocols: ['ethernet-ip'],
+      },
+      raw: {
+        vendorId: 1,
+        deviceType: 12,
+        serialNumber: hardwareSerial,
+        observationId: randomUUID(),
+        subject: { kind: 'device', macAddress },
+        serialClaim: {
+          scope: 'adapter',
+          issuer: 'Rockwell Automation',
+          manufacturerId: 1,
+          original: hardwareSerial,
+          encoding: 'cip-uint32-hex',
+          normalizationVersion: 1,
+        },
+      },
+      warnings: [],
+    })
+
+    // 1. Dual-NIC DPWS device: second MAC reporting the same EPR keeps the EPR on the first MAC
+    // while binding the additional MAC to the same asset.
+    const dualMac1 = mac()
+    const dualMac2 = mac()
+    const dualEpr = `urn:uuid:${randomUUID()}`
+    await upload(
+      siteID,
+      dpwsScan('2026-12-23T09:00:00Z', {
+        devices: [
+          {
+            macAddress: dualMac1,
+            macAddresses: [dualMac1],
+            ipAddresses: ['192.0.2.80'],
+            interfaces: [],
+            ports: [],
+            observations: [dpwsObs('2026-12-23T09:00:00Z', '192.0.2.80', dualEpr, dualMac1)],
+          },
+        ],
+      }),
+    )
+    const dualImport2 = await upload(
+      siteID,
+      dpwsScan('2026-12-23T09:05:00Z', {
+        devices: [
+          {
+            macAddress: dualMac2,
+            macAddresses: [dualMac2],
+            ipAddresses: ['192.0.2.81'],
+            interfaces: [],
+            ports: [],
+            observations: [dpwsObs('2026-12-23T09:05:00Z', '192.0.2.81', dualEpr, dualMac2)],
+          },
+        ],
+      }),
+    )
+    expect(dualImport2).toMatchObject({ status: 'completed', createdAssets: 0, updatedAssets: 1 })
+    const dualEndpoints = await payload.find({
+      collection: 'network-endpoints',
+      depth: 0,
+      where: {
+        and: [{ site: { equals: siteID } }, { macAddress: { in: [dualMac1, dualMac2] } }],
+      },
+    })
+    expect(dualEndpoints.totalDocs).toBe(2)
+    expect(dualEndpoints.docs.find((e) => e.macAddress === dualMac1)?.interfaceKey).toBe(
+      `dpws:${dualEpr}`,
+    )
+    expect(
+      dualEndpoints.docs.find((e) => e.macAddress === dualMac2)?.interfaceKey ?? null,
+    ).toBeNull()
+
+    // 2. Simultaneous SNMP + DPWS scan creates the SNMP endpoint and a pure DPWS anchor with no IPs.
+    const comboMac = mac()
+    const comboEpr = `urn:uuid:${randomUUID()}`
+    await upload(
+      siteID,
+      dpwsScan('2026-12-23T09:10:00Z', {
+        devices: [
+          {
+            macAddress: comboMac,
+            macAddresses: [comboMac],
+            ipAddresses: ['192.0.2.82'],
+            interfaces: [
+              {
+                macAddress: comboMac,
+                key: 'ifIndex:1',
+                source: 'snmp',
+                ipAddresses: ['192.0.2.82'],
+              },
+            ],
+            ports: [],
+            observations: [
+              snmpObs('2026-12-23T09:10:00Z', '192.0.2.82', comboMac),
+              dpwsObs('2026-12-23T09:10:00Z', '192.0.2.82', comboEpr, comboMac),
+            ],
+          },
+        ],
+      }),
+    )
+    const comboAsset = (
+      await payload.find({
+        collection: 'assets',
+        depth: 0,
+        where: { and: [{ site: { equals: siteID } }, { macAddress: { equals: comboMac } }] },
+      })
+    ).docs[0]
+    const comboEndpoints = await payload.find({
+      collection: 'network-endpoints',
+      depth: 0,
+      where: { asset: { equals: comboAsset.id } },
+    })
+    expect(comboEndpoints.totalDocs).toBe(2)
+    expect(comboEndpoints.docs.find((e) => e.interfaceKey === 'ifIndex:1')?.macAddress).toBe(
+      comboMac,
+    )
+    const comboAnchor = comboEndpoints.docs.find((e) => e.interfaceKey === `dpws:${comboEpr}`)
+    expect(comboAnchor?.macAddress ?? null).toBeNull()
+    expect(comboAnchor?.addresses).toEqual([])
+
+    // 3. SNMP-first scan followed by DPWS-only scans preserves ifIndex and creates/updates
+    // a companion DPWS anchor without regressing its timestamp.
+    const seqMac = mac()
+    const seqEpr = `urn:uuid:${randomUUID()}`
+    await upload(
+      siteID,
+      dpwsScan('2026-12-23T09:20:00Z', {
+        devices: [
+          {
+            macAddress: seqMac,
+            macAddresses: [seqMac],
+            ipAddresses: ['192.0.2.83'],
+            interfaces: [
+              { macAddress: seqMac, key: 'ifIndex:2', source: 'snmp', ipAddresses: ['192.0.2.83'] },
+            ],
+            ports: [],
+            observations: [snmpObs('2026-12-23T09:20:00Z', '192.0.2.83', seqMac)],
+          },
+        ],
+      }),
+    )
+    await upload(
+      siteID,
+      dpwsScan('2026-12-23T09:25:00Z', {
+        devices: [
+          {
+            macAddress: seqMac,
+            macAddresses: [seqMac],
+            ipAddresses: ['192.0.2.83'],
+            interfaces: [],
+            ports: [],
+            observations: [dpwsObs('2026-12-23T09:25:00Z', '192.0.2.83', seqEpr, seqMac)],
+          },
+        ],
+      }),
+    )
+    const seqAsset = (
+      await payload.find({
+        collection: 'assets',
+        depth: 0,
+        where: { and: [{ site: { equals: siteID } }, { macAddress: { equals: seqMac } }] },
+      })
+    ).docs[0]
+    let seqAnchor = (
+      await payload.find({
+        collection: 'network-endpoints',
+        depth: 0,
+        where: {
+          and: [{ asset: { equals: seqAsset.id } }, { interfaceKey: { equals: `dpws:${seqEpr}` } }],
+        },
+      })
+    ).docs[0]
+    expect(seqAnchor?.macAddress ?? null).toBeNull()
+    expect(seqAnchor?.addresses).toEqual([])
+    expect(Date.parse(seqAnchor.lastSeen!)).toBe(Date.parse('2026-12-23T09:25:00Z'))
+
+    // Newer DPWS-only scan updates the companion anchor lastSeen.
+    await upload(
+      siteID,
+      dpwsScan('2026-12-23T09:30:00Z', {
+        devices: [
+          {
+            macAddress: seqMac,
+            macAddresses: [seqMac],
+            ipAddresses: ['192.0.2.83'],
+            interfaces: [],
+            ports: [],
+            observations: [dpwsObs('2026-12-23T09:30:00Z', '192.0.2.83', seqEpr, seqMac)],
+          },
+        ],
+      }),
+    )
+    seqAnchor = await payload.findByID({ collection: 'network-endpoints', id: seqAnchor.id })
+    expect(Date.parse(seqAnchor.lastSeen!)).toBe(Date.parse('2026-12-23T09:30:00Z'))
+
+    // Advance the companion anchor to 09:40 via a MAC-less DPWS scan, then send a MAC-bearing
+    // DPWS scan at 09:35; the MAC endpoint advances while the companion anchor stays at 09:40.
+    await upload(
+      siteID,
+      dpwsScan('2026-12-23T09:40:00Z', {
+        unresolved: [dpwsObs('2026-12-23T09:40:00Z', '192.0.2.83', seqEpr)],
+      }),
+    )
+    await upload(
+      siteID,
+      dpwsScan('2026-12-23T09:35:00Z', {
+        devices: [
+          {
+            macAddress: seqMac,
+            macAddresses: [seqMac],
+            ipAddresses: ['192.0.2.83'],
+            interfaces: [],
+            ports: [],
+            observations: [dpwsObs('2026-12-23T09:35:00Z', '192.0.2.83', seqEpr, seqMac)],
+          },
+        ],
+      }),
+    )
+    seqAnchor = await payload.findByID({ collection: 'network-endpoints', id: seqAnchor.id })
+    expect(Date.parse(seqAnchor.lastSeen!)).toBe(Date.parse('2026-12-23T09:40:00Z'))
+
+    // 4. Manual interfaceKey ('manual:...') upgrades directly to the DPWS key without a companion anchor.
+    const manualMac = mac()
+    const manualEpr = `urn:uuid:${randomUUID()}`
+    const manualAsset = await asset(siteID, { name: 'Manual Endpoint Asset' })
+    const manualReq = await createLocalReq({ user }, payload)
+    await inTransaction(manualReq, async () => {
+      await payload.create({
+        collection: 'network-endpoints',
+        data: {
+          site: siteID,
+          asset: manualAsset.id,
+          macAddress: manualMac,
+          interfaceKey: 'manual:eth0',
+          addresses: [{ address: '192.0.2.84' }],
+          firstSeen: '2026-12-23T09:00:00Z',
+          lastSeen: '2026-12-23T09:00:00Z',
+          reachability: 'online',
+          source: 'human',
+        },
+        overrideAccess: false,
+        req: manualReq,
+      })
+    })
+    await upload(
+      siteID,
+      dpwsScan('2026-12-23T09:45:00Z', {
+        devices: [
+          {
+            macAddress: manualMac,
+            macAddresses: [manualMac],
+            ipAddresses: ['192.0.2.84'],
+            interfaces: [],
+            ports: [],
+            observations: [dpwsObs('2026-12-23T09:45:00Z', '192.0.2.84', manualEpr, manualMac)],
+          },
+        ],
+      }),
+    )
+    const manualEndpoints = await payload.find({
+      collection: 'network-endpoints',
+      depth: 0,
+      where: { asset: { equals: manualAsset.id } },
+    })
+    expect(manualEndpoints.totalDocs).toBe(1)
+    expect(manualEndpoints.docs[0].interfaceKey).toBe(`dpws:${manualEpr}`)
+
+    // 5. Hardware-identified asset reporting a DPWS EPR owned by another asset opens an
+    // identity-conflict case in both direct endpoint binding and companion anchor binding.
+    const ownerMac1 = mac()
+    const ownerEpr1 = `urn:uuid:${randomUUID()}`
+    const ownerMac2 = mac()
+    const ownerEpr2 = `urn:uuid:${randomUUID()}`
+    await upload(
+      siteID,
+      dpwsScan('2026-12-23T10:00:00Z', {
+        devices: [
+          {
+            macAddress: ownerMac1,
+            macAddresses: [ownerMac1],
+            ipAddresses: ['192.0.2.85'],
+            interfaces: [],
+            ports: [],
+            observations: [dpwsObs('2026-12-23T10:00:00Z', '192.0.2.85', ownerEpr1, ownerMac1)],
+          },
+          {
+            macAddress: ownerMac2,
+            macAddresses: [ownerMac2],
+            ipAddresses: ['192.0.2.86'],
+            interfaces: [],
+            ports: [],
+            observations: [dpwsObs('2026-12-23T10:00:00Z', '192.0.2.86', ownerEpr2, ownerMac2)],
+          },
+        ],
+      }),
+    )
+    const ownerAsset1 = (
+      await payload.find({
+        collection: 'assets',
+        depth: 0,
+        where: { and: [{ site: { equals: siteID } }, { macAddress: { equals: ownerMac1 } }] },
+      })
+    ).docs[0]
+    const ownerAsset2 = (
+      await payload.find({
+        collection: 'assets',
+        depth: 0,
+        where: { and: [{ site: { equals: siteID } }, { macAddress: { equals: ownerMac2 } }] },
+      })
+    ).docs[0]
+
+    const hwMac = mac()
+    const hwSerial = serial()
+    await upload(
+      siteID,
+      dpwsScan('2026-12-23T10:05:00Z', {
+        devices: [
+          {
+            macAddress: hwMac,
+            macAddresses: [hwMac],
+            ipAddresses: ['192.0.2.87'],
+            interfaces: [
+              { macAddress: hwMac, key: 'ifIndex:9', source: 'snmp', ipAddresses: ['192.0.2.87'] },
+            ],
+            ports: [],
+            observations: [
+              cipObs('2026-12-23T10:05:00Z', '192.0.2.87', hwMac, hwSerial),
+              snmpObs('2026-12-23T10:05:00Z', '192.0.2.87', hwMac),
+            ],
+          },
+        ],
+      }),
+    )
+    const hwAsset = (
+      await payload.find({
+        collection: 'assets',
+        depth: 0,
+        where: { and: [{ site: { equals: siteID } }, { macAddress: { equals: hwMac } }] },
+      })
+    ).docs[0]
+
+    // 5a: Direct pure-DPWS endpoint binding conflict (ownerEpr1 belongs to ownerAsset1).
+    await upload(
+      siteID,
+      dpwsScan('2026-12-23T10:10:00Z', {
+        devices: [
+          {
+            macAddress: hwMac,
+            macAddresses: [hwMac],
+            ipAddresses: ['192.0.2.87'],
+            interfaces: [
+              { macAddress: hwMac, key: 'ifIndex:9', source: 'snmp', ipAddresses: ['192.0.2.87'] },
+            ],
+            ports: [],
+            observations: [
+              cipObs('2026-12-23T10:10:00Z', '192.0.2.87', hwMac, hwSerial),
+              dpwsObs('2026-12-23T10:10:00Z', '192.0.2.87', ownerEpr1, hwMac),
+            ],
+          },
+        ],
+      }),
+    )
+    const directConflict = await payload.find({
+      collection: 'identity-cases',
+      depth: 0,
+      where: {
+        and: [
+          { site: { equals: siteID } },
+          { asset: { equals: hwAsset.id } },
+          { candidate: { equals: ownerAsset1.id } },
+          { kind: { equals: 'identity-conflict' } },
+        ],
+      },
+    })
+    expect(directConflict.totalDocs).toBe(1)
+
+    // 5b: Companion DPWS anchor conflict (ownerEpr2 belongs to ownerAsset2).
+    await upload(
+      siteID,
+      dpwsScan('2026-12-23T10:15:00Z', {
+        devices: [
+          {
+            macAddress: hwMac,
+            macAddresses: [hwMac],
+            ipAddresses: ['192.0.2.87'],
+            interfaces: [],
+            ports: [],
+            observations: [
+              cipObs('2026-12-23T10:15:00Z', '192.0.2.87', hwMac, hwSerial),
+              dpwsObs('2026-12-23T10:15:00Z', '192.0.2.87', ownerEpr2, hwMac),
+            ],
+          },
+        ],
+      }),
+    )
+    const companionConflict = await payload.find({
+      collection: 'identity-cases',
+      depth: 0,
+      where: {
+        and: [
+          { site: { equals: siteID } },
+          { asset: { equals: hwAsset.id } },
+          { candidate: { equals: ownerAsset2.id } },
+          { kind: { equals: 'identity-conflict' } },
+        ],
+      },
+    })
+    expect(companionConflict.totalDocs).toBe(1)
+
+    // 6. Orphaned DPWS endpoint cleanup across resolveImportedIdentity, bindImportedIdentity,
+    // and companion anchor reconciliation, plus unresolved identity without MAC/DPWS/hardware key.
+    const orphanEpr1 = `urn:uuid:${randomUUID()}`
+    await upload(
+      siteID,
+      dpwsScan('2026-12-23T10:20:00Z', {
+        unresolved: [dpwsObs('2026-12-23T10:20:00Z', '192.0.2.88', orphanEpr1)],
+      }),
+    )
+    const orphanEp1 = (
+      await payload.find({
+        collection: 'network-endpoints',
+        depth: 0,
+        where: {
+          and: [{ site: { equals: siteID } }, { interfaceKey: { equals: `dpws:${orphanEpr1}` } }],
+        },
+      })
+    ).docs[0]
+    await payload.db.deleteOne({
+      collection: 'assets',
+      where: { id: { equals: idOf(orphanEp1.asset) } },
+    })
+    const repaired1 = await upload(
+      siteID,
+      dpwsScan('2026-12-23T10:25:00Z', {
+        unresolved: [dpwsObs('2026-12-23T10:25:00Z', '192.0.2.88', orphanEpr1)],
+      }),
+    )
+    expect(repaired1).toMatchObject({ status: 'completed', createdAssets: 1 })
+
+    // Orphan cleanup during direct DPWS lookup and companion anchor creation in bindImportedIdentity.
+    const orphanEpr2 = `urn:uuid:${randomUUID()}`
+    const orphanEpr3 = `urn:uuid:${randomUUID()}`
+    const orphanMac2 = mac()
+    const orphanMac3 = mac()
+    await upload(
+      siteID,
+      dpwsScan('2026-12-23T10:30:00Z', {
+        devices: [
+          {
+            macAddress: orphanMac2,
+            macAddresses: [orphanMac2],
+            ipAddresses: ['192.0.2.89'],
+            interfaces: [],
+            ports: [],
+            observations: [dpwsObs('2026-12-23T10:30:00Z', '192.0.2.89', orphanEpr2, orphanMac2)],
+          },
+          {
+            macAddress: orphanMac3,
+            macAddresses: [orphanMac3],
+            ipAddresses: ['192.0.2.90'],
+            interfaces: [],
+            ports: [],
+            observations: [dpwsObs('2026-12-23T10:30:00Z', '192.0.2.90', orphanEpr3, orphanMac3)],
+          },
+        ],
+      }),
+    )
+    for (const epr of [orphanEpr2, orphanEpr3]) {
+      const ep = (
+        await payload.find({
+          collection: 'network-endpoints',
+          depth: 0,
+          where: {
+            and: [{ site: { equals: siteID } }, { interfaceKey: { equals: `dpws:${epr}` } }],
+          },
+        })
+      ).docs[0]
+      await payload.db.deleteOne({
+        collection: 'assets',
+        where: { id: { equals: idOf(ep.asset) } },
+      })
+    }
+    const freshMac2 = mac()
+    const freshAsset2 = await asset(siteID, { name: 'Orphan Bind Target' })
+    const bindReq = await createLocalReq({ user, context: { assetImport: true } }, payload)
+    await inTransaction(bindReq, async () => {
+      const boundDirect = await bindImportedIdentity(
+        {
+          name: 'Orphan Bind Target',
+          macAddress: freshMac2,
+          endpoints: [
+            {
+              macAddress: freshMac2,
+              interfaceKey: `dpws:${orphanEpr2}`,
+              addresses: [{ address: '192.0.2.91' }],
+              source: 'dpws',
+            },
+          ],
+        },
+        freshAsset2,
+        siteID,
+        '2026-12-23T10:35:00Z',
+        false,
+        undefined,
+        bindReq,
+      )
+      expect(boundDirect).toHaveLength(1)
+      expect(boundDirect[0]).toMatchObject({
+        macAddress: freshMac2,
+        interfaceKey: `dpws:${orphanEpr2}`,
+      })
+
+      const boundCompanion = await bindImportedIdentity(
+        {
+          name: 'SNMP Anchor Orphan Target',
+          macAddress: hwMac,
+          endpoints: [
+            {
+              macAddress: hwMac,
+              interfaceKey: `dpws:${orphanEpr3}`,
+              addresses: [{ address: '192.0.2.87' }],
+              source: 'dpws',
+            },
+          ],
+        },
+        hwAsset,
+        siteID,
+        '2026-12-23T10:40:00Z',
+        false,
+        undefined,
+        bindReq,
+      )
+      expect(boundCompanion.some((ep) => ep.interfaceKey === `dpws:${orphanEpr3}`)).toBe(true)
+
+      const unresolvedResult = await resolveImportedIdentity(
+        { name: 'Bare observation' },
+        siteID,
+        bindReq,
+      )
+      expect(unresolvedResult.unresolved).toBe(true)
+    })
   }, 60000)
 })

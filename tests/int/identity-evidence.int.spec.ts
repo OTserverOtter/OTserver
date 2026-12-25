@@ -566,6 +566,51 @@ describe('identity evidence boundaries', () => {
         addresses: [],
       },
     ])
+    // When the primary MAC interface has no interfaceKey, DPWS EPR attaches directly to it.
+    expect(
+      endpointEvidence({
+        macAddress: mac,
+        interfaces: [{ macAddress: mac, source: 'arp', ipAddresses: ['192.0.2.2'] }],
+        observations: [dpwsObs],
+      }),
+    ).toEqual([
+      {
+        macAddress: mac,
+        interfaceKey: 'dpws:urn:uuid:11112222-3333-4444-5555-666677778888',
+        source: 'arp',
+        addresses: [{ address: '192.0.2.2' }],
+      },
+    ])
+    // When the primary interface already carries the DPWS EPR key, no duplicate anchor is added.
+    expect(
+      endpointEvidence({
+        macAddress: mac,
+        interfaces: [
+          {
+            macAddress: mac,
+            key: 'dpws:urn:uuid:11112222-3333-4444-5555-666677778888',
+            source: 'dpws',
+            ipAddresses: ['192.0.2.3'],
+          },
+        ],
+        observations: [dpwsObs],
+      }),
+    ).toEqual([
+      {
+        macAddress: mac,
+        interfaceKey: 'dpws:urn:uuid:11112222-3333-4444-5555-666677778888',
+        source: 'dpws',
+        addresses: [{ address: '192.0.2.3' }],
+      },
+    ])
+    // A MAC-less device with DPWS evidence emits a standalone DPWS anchor endpoint.
+    expect(endpointEvidence({ observations: [dpwsObs] })).toEqual([
+      {
+        interfaceKey: 'dpws:urn:uuid:11112222-3333-4444-5555-666677778888',
+        source: 'dpws',
+        addresses: [],
+      },
+    ])
   })
 
   it('searches all current addresses consistently, including exclusions', () => {

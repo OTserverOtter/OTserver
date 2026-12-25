@@ -698,7 +698,6 @@ export const parseOTserverOtter = (input: string): ImportResult => {
     const independentObservations = acceptedWireObservations.filter(
       (observation) => !inventorySources.has(text(observation.source)),
     )
-    const deviceDpwsKey = dpwsEndpointReference(acceptedWireObservations)
     const endpoints = inventorySources.size
       ? [
           ...endpointEvidence({
@@ -721,9 +720,6 @@ export const parseOTserverOtter = (input: string): ImportResult => {
           ...inventoryEndpoints,
         ]
       : endpointEvidence({ ...device, observations: acceptedWireObservations })
-    if (deviceDpwsKey && !endpoints.some(({ interfaceKey }) => interfaceKey === deviceDpwsKey)) {
-      endpoints.push({ interfaceKey: deviceDpwsKey, addresses: [], source: 'dpws' })
-    }
     return expandPhysicalEvidence({
       ...preferred,
       macAddress: identity,
@@ -823,11 +819,7 @@ export const parseOTserverOtter = (input: string): ImportResult => {
           observations: [unresolvedObservation],
         } as ImportedAsset)
       } else {
-        unresolved.push(
-          unresolvedWarnings.length !== (value.warnings as string[]).length
-            ? { ...value, warnings: unresolvedWarnings }
-            : entry,
-        )
+        unresolved.push(entry)
       }
     } else
       unresolved.push(

@@ -609,11 +609,72 @@ describe('OTserver Otter importer', () => {
             },
             warnings: [],
           },
+          {
+            source: 'dpws',
+            observedAt: '2026-12-23T08:00:00Z',
+            fields: {
+              ipAddress: '192.0.2.43',
+              model: 'Modicon M340',
+              protocols: ['dpws'],
+            },
+            raw: {
+              protocol: 'dpws',
+              wsDiscovery: {
+                endpointReference: 'urn:uuid:44444444-4444-5555-6666-777777777777',
+              },
+            },
+            warnings: [],
+          },
+          {
+            source: 'dpws',
+            observedAt: '2026-12-23T08:00:00Z',
+            fields: {
+              catalogNumber: 'BMXP342020',
+              protocols: ['dpws'],
+            },
+            raw: {
+              protocol: 'dpws',
+              subject: { kind: 'endpoint', ipAddress: '192.0.2.44' },
+              wsDiscovery: {
+                endpointReference: 'urn:uuid:55555555-4444-5555-6666-777777777777',
+              },
+            },
+            warnings: [],
+          },
+          {
+            source: 'dpws',
+            observedAt: '2026-12-23T08:00:00Z',
+            ipAddress: 'not-an-ip',
+            fields: {
+              protocols: ['dpws'],
+            },
+            raw: {
+              protocol: 'dpws',
+              wsDiscovery: {
+                endpointReference: 'urn:uuid:66666666-4444-5555-6666-777777777777',
+              },
+            },
+            warnings: [],
+          },
+          {
+            source: 'dpws',
+            observedAt: '2026-12-23T08:00:00Z',
+            ipAddress: '192.0.2.45',
+            fields: { name: 'SUBJECT-MISMATCH', protocols: ['dpws'] },
+            raw: {
+              protocol: 'dpws',
+              subject: { kind: 'endpoint', ipAddress: '192.0.2.99' },
+              wsDiscovery: {
+                endpointReference: 'urn:uuid:77777777-4444-5555-6666-777777777777',
+              },
+            },
+            warnings: [],
+          },
         ],
       }),
     )
-    expect(maclessImported.assets).toHaveLength(1)
-    expect(maclessImported.unresolved).toHaveLength(1)
+    expect(maclessImported.assets).toHaveLength(4)
+    expect(maclessImported.unresolved).toHaveLength(2)
     expect(maclessImported.assets[0]).toMatchObject({
       name: 'M580-ROUTED',
       vendor: 'Schneider Electric',
@@ -630,6 +691,38 @@ describe('OTserver Otter importer', () => {
     })
     expect(maclessImported.assets[0].macAddress).toBeUndefined()
     expect(maclessImported.assets[0].identity).toBeUndefined()
+    expect(maclessImported.assets[1]).toMatchObject({
+      name: 'Modicon M340',
+      ipAddress: '192.0.2.43',
+      endpoints: [
+        {
+          interfaceKey: 'dpws:urn:uuid:44444444-4444-5555-6666-777777777777',
+          addresses: [{ address: '192.0.2.43' }],
+          source: 'dpws',
+        },
+      ],
+    })
+    expect(maclessImported.assets[2]).toMatchObject({
+      name: 'BMXP342020',
+      ipAddress: '192.0.2.44',
+      endpoints: [
+        {
+          interfaceKey: 'dpws:urn:uuid:55555555-4444-5555-6666-777777777777',
+          addresses: [{ address: '192.0.2.44' }],
+          source: 'dpws',
+        },
+      ],
+    })
+    expect(maclessImported.assets[3]).toMatchObject({
+      name: 'dpws:urn:uuid:66666666-4444-5555-6666-777777777777',
+      endpoints: [
+        {
+          interfaceKey: 'dpws:urn:uuid:66666666-4444-5555-6666-777777777777',
+          addresses: [],
+          source: 'dpws',
+        },
+      ],
+    })
   })
 
   it('imports mDNS / DNS-SD into existing asset fields, protocols, and service bindings without promoting identity', async () => {
