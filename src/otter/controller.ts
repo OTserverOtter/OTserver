@@ -537,31 +537,36 @@ const runInput = async (
       400,
     )
   if (configSnapshot.noDpws === false) delete configSnapshot.noDpws
+  if (
+    configSnapshot.noMdns === true &&
+    (!Array.isArray(scanner.capabilities) || !scanner.capabilities.includes('mdns-v1'))
+  )
+    throw new APIError(
+      'Disabling mDNS / DNS-SD requires an Otter scanner that supports the mdns-v1 capability.',
+      400,
+    )
+  if (configSnapshot.noMdns === false) delete configSnapshot.noMdns
   const melsecEndpoints = Array.isArray(configSnapshot.melsecEndpoints)
     ? configSnapshot.melsecEndpoints
     : []
   const melsecDisabled = configSnapshot.noProtocols === true || configSnapshot.noMelsec === true
   delete configSnapshot.noMelsec
+  delete configSnapshot.melsec
   if (melsecDisabled) {
-    delete configSnapshot.melsec
     delete configSnapshot.melsecEndpoints
-  } else if (configSnapshot.melsec === true) {
-    if (!Array.isArray(scanner.capabilities) || !scanner.capabilities.includes('melsec-sweep-v1'))
-      throw new APIError(
-        'MELSEC target discovery requires an Otter scanner that supports the melsec-sweep-v1 capability.',
-        400,
-      )
+  } else if (
+    Array.isArray(scanner.capabilities) &&
+    scanner.capabilities.includes('melsec-sweep-v1')
+  ) {
+    configSnapshot.melsec = true
     if (melsecEndpoints.length === 0) delete configSnapshot.melsecEndpoints
   } else if (melsecEndpoints.length === 0) {
     delete configSnapshot.melsecEndpoints
-    delete configSnapshot.melsec
   } else if (!Array.isArray(scanner.capabilities) || !scanner.capabilities.includes('melsec-v1')) {
     throw new APIError(
       'MELSEC endpoints require an Otter scanner that supports the melsec-v1 capability.',
       400,
     )
-  } else {
-    delete configSnapshot.melsec
   }
   if (
     configSnapshot.selfReport === true &&

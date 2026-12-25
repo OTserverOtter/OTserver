@@ -226,13 +226,14 @@ export const endpointEvidence = (device: Record<string, unknown>): EndpointEvide
 export const serviceEvidence = (device: Record<string, unknown>): ServiceEvidence[] => {
   const observations = (Array.isArray(device.observations) ? device.observations : []).map(record)
   const ports = (Array.isArray(device.ports) ? device.ports : []).map(record)
+  const explicitSources = new Set<string>()
   const explicit = observations.flatMap((observation): ServiceEvidence[] => {
     const source = text(observation.source) || 'unknown'
-    return (
-      Array.isArray(record(observation.raw).listeners)
-        ? (record(observation.raw).listeners as unknown[])
-        : []
-    ).flatMap((entry): ServiceEvidence[] => {
+    const listeners = Array.isArray(record(observation.raw).listeners)
+      ? (record(observation.raw).listeners as unknown[])
+      : []
+    if (listeners.length) explicitSources.add(source)
+    return listeners.flatMap((entry): ServiceEvidence[] => {
       const listener = record(entry)
       const address = text(listener.address)
       const transport = text(listener.transport)
@@ -246,6 +247,7 @@ export const serviceEvidence = (device: Record<string, unknown>): ServiceEvidenc
         port > 65535
       )
         return []
+      const protocol = text(listener.protocol) || source
       const route = Array.isArray(listener.route)
         ? listener.route.length
           ? JSON.stringify(listener.route)
@@ -256,7 +258,7 @@ export const serviceEvidence = (device: Record<string, unknown>): ServiceEvidenc
           address,
           transport: transport as 'tcp' | 'udp',
           port,
-          protocol: source,
+          protocol,
           ...(route ? { route } : {}),
           source,
         },
@@ -264,6 +266,7 @@ export const serviceEvidence = (device: Record<string, unknown>): ServiceEvidenc
     })
   })
   const inferred = ports.flatMap((port): ServiceEvidence[] => {
+    if (explicitSources.has(text(port.source))) return []
     const match = /^(tcp|udp):(\d+)$/.exec(text(port.key))
     if (!match || Number(match[2]) > 65535) return []
     const addresses = [
@@ -284,7 +287,7 @@ export const serviceEvidence = (device: Record<string, unknown>): ServiceEvidenc
         address: addresses[0],
         transport: match[1] as 'tcp' | 'udp',
         port: Number(match[2]),
-        protocol: text(port.source),
+        protocol: text(record(port.raw).protocol) || text(port.source),
         source: text(port.source),
       },
     ]

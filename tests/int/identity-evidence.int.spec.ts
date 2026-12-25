@@ -447,6 +447,70 @@ describe('identity evidence boundaries', () => {
     ])
     expect(serviceEvidence({ ports: [{ key: 'tcp:102', source: 's7' }] })).toEqual([])
     expect(serviceEvidence({})).toEqual([])
+    // Explicit listener protocol and route take precedence and suppress duplicate inferred port bindings.
+    expect(
+      serviceEvidence({
+        ports: [
+          { key: 'udp:5353', source: 'mdns' },
+          { key: 'tcp:4840', source: 'mdns', raw: { protocol: 'opc-ua' } },
+        ],
+        observations: [
+          {
+            source: 'mdns',
+            ipAddress: '192.0.2.28',
+            raw: {
+              listeners: [
+                {
+                  address: '192.0.2.28',
+                  transport: 'udp',
+                  port: 5353,
+                  protocol: 'mdns',
+                  route: [],
+                },
+                {
+                  address: '192.0.2.28',
+                  transport: 'tcp',
+                  port: 4840,
+                  protocol: 'opc-ua',
+                  route: '/UA/Line1',
+                },
+              ],
+            },
+          },
+        ],
+      }),
+    ).toEqual([
+      {
+        address: '192.0.2.28',
+        transport: 'udp',
+        port: 5353,
+        protocol: 'mdns',
+        source: 'mdns',
+      },
+      {
+        address: '192.0.2.28',
+        transport: 'tcp',
+        port: 4840,
+        protocol: 'opc-ua',
+        route: '/UA/Line1',
+        source: 'mdns',
+      },
+    ])
+    // Inferred ports without explicit listeners still honor port.raw.protocol when present.
+    expect(
+      serviceEvidence({
+        ports: [{ key: 'tcp:1883', source: 'mdns', raw: { protocol: 'mqtt' } }],
+        observations: [{ source: 'mdns', fields: { ipAddress: '192.0.2.29' } }],
+      }),
+    ).toEqual([
+      {
+        address: '192.0.2.29',
+        transport: 'tcp',
+        port: 1883,
+        protocol: 'mqtt',
+        source: 'mdns',
+      },
+    ])
     const dpwsObs = {
       source: 'dpws',
       raw: {

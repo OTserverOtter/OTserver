@@ -245,6 +245,7 @@ const validateProfile: CollectionBeforeChangeHook = async ({
       )
         delete normalizedConfiguration[key]
     for (const key of [
+      'melsecEndpoints',
       'microOtterPort',
       'microOtterAuthMode',
       'microOtterTargets',
@@ -1085,7 +1086,7 @@ export const OtterProfiles: CollectionConfig = {
                       label: 'Disable native IP protocols',
                       admin: {
                         description:
-                          'Disables S7, EtherNet/IP, Modbus TCP, BACnet, FINS, Fox, DNP3, DPWS / WS-Discovery, IEC 61850, NetBIOS, SMB, RPC, and OPC UA. ARP, PROFINET, SNMP, LLDP, and CDP are controlled separately.',
+                          'Disables S7, EtherNet/IP, Modbus TCP, MELSEC, BACnet, FINS, Fox, DNP3, DPWS / WS-Discovery, IEC 61850, mDNS / DNS-SD, NetBIOS, SMB, RPC, and OPC UA. ARP, PROFINET, SNMP, LLDP, and CDP are controlled separately.',
                       },
                     },
                     {
@@ -1169,6 +1170,16 @@ export const OtterProfiles: CollectionConfig = {
                       label: 'Disable IEC 61850',
                     },
                     {
+                      name: 'noMdns',
+                      type: 'checkbox',
+                      defaultValue: false,
+                      label: 'Disable mDNS / DNS-SD',
+                      admin: {
+                        description:
+                          'Disables read-only link-local mDNS and DNS-SD service, protocol, and TXT metadata discovery on UDP/5353.',
+                      },
+                    },
+                    {
                       name: 'noModbusTcp',
                       type: 'checkbox',
                       defaultValue: false,
@@ -1185,26 +1196,7 @@ export const OtterProfiles: CollectionConfig = {
                       label: 'Disable MELSEC',
                       admin: {
                         description:
-                          'Disables all MELSEC probing, including bulk discovery and explicitly configured endpoints, without clearing the saved endpoint list.',
-                      },
-                    },
-                    {
-                      name: 'melsec',
-                      type: 'checkbox',
-                      defaultValue: false,
-                      label: 'Enable MELSEC',
-                      admin: {
-                        description:
-                          'Probes every eligible target on the built-in TCP and UDP candidate ports for read-only MELSEC device identification. Explicit endpoints replace the candidates for their target.',
-                      },
-                    },
-                    {
-                      name: 'melsecEndpoints',
-                      type: 'json',
-                      label: 'MELSEC endpoints',
-                      admin: {
-                        description:
-                          'Optional JSON array of explicit tcp://IPv4:PORT or udp://IPv4:PORT endpoints. At most 32, one per IPv4 address, within configured targets. Requires scanner capability melsec-v1.',
+                          'Disables all MELSEC probing, including target discovery and explicitly configured endpoints, without clearing the saved endpoint list.',
                       },
                     },
                     {
@@ -1291,7 +1283,7 @@ export const OtterProfiles: CollectionConfig = {
             {
               label: 'Protocol Configuration',
               description:
-                'Configure protocol-specific ports, NetIDs, and self-report collector options.',
+                'Configure protocol-specific ports, endpoints, NetIDs, and self-report collector options.',
               fields: [
                 {
                   type: 'collapsible',
@@ -1329,6 +1321,23 @@ export const OtterProfiles: CollectionConfig = {
                       admin: {
                         description:
                           'Logical AMS ports to query. Leave empty to use the Otter defaults; these are not TCP ports.',
+                      },
+                    },
+                  ],
+                },
+                {
+                  type: 'collapsible',
+                  label: 'MELSEC',
+                  admin: { initCollapsed: true },
+                  fields: [
+                    {
+                      name: 'melsecEndpoints',
+                      type: 'json',
+                      defaultValue: [],
+                      label: 'MELSEC endpoints',
+                      admin: {
+                        description:
+                          'Optional JSON array of explicit tcp://IPv4:PORT or udp://IPv4:PORT endpoints. Explicit endpoints replace the default candidate ports for their target. At most 32, one per IPv4 address, within configured targets.',
                       },
                     },
                   ],

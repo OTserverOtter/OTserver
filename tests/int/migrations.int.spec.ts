@@ -29,6 +29,12 @@ const otterMelsecDefaults = migrations.find(
 const otterDpwsDefaults = migrations.find(
   ({ name }) => name === '20261223_090000_otter_dpws_defaults',
 )!
+const otterMdnsDefaults = migrations.find(
+  ({ name }) => name === '20261223_150000_otter_mdns_defaults',
+)!
+const otterMelsecSingleToggle = migrations.find(
+  ({ name }) => name === '20261223_220000_otter_melsec_single_toggle',
+)!
 const legacyMigrations = migrations.filter(
   (migration) =>
     migration !== otterProtocolDefaults &&
@@ -38,6 +44,8 @@ const legacyMigrations = migrations.filter(
     migration !== otterMicroOtterDefaults &&
     migration !== otterMelsecDefaults &&
     migration !== otterDpwsDefaults &&
+    migration !== otterMdnsDefaults &&
+    migration !== otterMelsecSingleToggle &&
     migration.name !== '20261206_120000_vulnerability_applicability' &&
     migration.name !== '20261206_180000_potential_vulnerability_count' &&
     migration.name !== '20261206_200000_csaf_all_versions',
@@ -647,23 +655,18 @@ describe('Otter MELSEC defaults migration', () => {
     ]
     try {
       await payload.db.migrate({ migrations: [otterMelsecDefaults] as never })
-      const configurations = await Promise.all(
-        ids.map((id) =>
-          payload.findByID({ collection: 'otter-profiles', id: String(id), depth: 0 }),
-        ),
-      )
+      const rawProfiles = await Promise.all(ids.map((id) => profiles.findOne({ _id: id })))
       expect(
-        configurations.map(({ configuration }) => [
-          configuration.melsec,
-          configuration.noMelsec,
-          configuration.melsecEndpoints,
-        ]),
+        rawProfiles.map((doc) => {
+          const configuration = doc?.configuration as Record<string, unknown>
+          return [configuration.melsec, configuration.noMelsec, configuration.melsecEndpoints]
+        }),
       ).toEqual([
-        [false, true, []],
-        [false, true, []],
-        [true, false, []],
-        [false, true, []],
-        [false, false, ['tcp://192.0.2.1:5007']],
+        [undefined, true, []],
+        [undefined, true, []],
+        [true, undefined, []],
+        [undefined, true, []],
+        [false, undefined, ['tcp://192.0.2.1:5007']],
       ])
       expect(
         (
@@ -1143,6 +1146,290 @@ describe('Otter Micro-Otter defaults migration', () => {
       await payload.delete({ collection: 'otter-profiles', id: freshProfile.id })
       await profiles.deleteMany({ _id: { $in: ids } })
       await payload.delete({ collection: 'users', id: admin.id })
+      await payload.delete({ collection: 'otter-scanners', id: scanner.id })
+      await payload.delete({ collection: 'sites', id: site.id })
+    }
+  })
+
+  it('backfills unset Otter mDNS defaults to disabled without altering explicit settings or snapshots', async () => {
+    const site = await payload.create({
+      collection: 'sites',
+      data: { name: `Otter mDNS migration ${randomUUID()}`, type: await siteTypeID(payload) },
+      overrideAccess: true,
+    })
+    const scanner = await payload.create({
+      collection: 'otter-scanners',
+      context: { otterScannerUpdate: true },
+      data: { name: 'Otter mDNS migration scanner', site: site.id },
+      overrideAccess: true,
+    })
+    const admin = await payload.create({
+      collection: 'users',
+      data: {
+        email: `otter-mdns-migration-${randomUUID()}@example.test`,
+        name: 'Otter mDNS migration admin',
+        password: randomUUID(),
+        role: (await ensureAdminRole(payload)).id,
+      },
+    })
+    const profiles = payload.db.collections['otter-profiles'].collection
+    const ObjectId = payload.db.connection.base.Types.ObjectId
+    const targets = ['192.0.2.1']
+    const legacy = await profiles.insertOne({
+      configuration: { targets, noSnmp: true },
+      name: 'Legacy mDNS configuration',
+      scanner: new ObjectId(scanner.id),
+      site: new ObjectId(site.id),
+    })
+    const explicitNull = await profiles.insertOne({
+      configuration: { targets, noMdns: null },
+      name: 'Null mDNS configuration',
+      scanner: new ObjectId(scanner.id),
+      site: new ObjectId(site.id),
+    })
+    const explicitFalse = await profiles.insertOne({
+      configuration: { targets, noMdns: false },
+      name: 'Enabled mDNS configuration',
+      scanner: new ObjectId(scanner.id),
+      site: new ObjectId(site.id),
+    })
+    const existingRun = await payload.create({
+      collection: 'otter-runs',
+      data: {
+        configSnapshot: { name: 'Legacy snapshot', targets },
+        name: 'Existing run before mDNS migration',
+        scanner: scanner.id,
+        site: site.id,
+        status: 'completed',
+      },
+      overrideAccess: true,
+    })
+    const freshProfile = await payload.create({
+      collection: 'otter-profiles',
+      data: {
+        configuration: { targets },
+        name: 'Fresh mDNS profile',
+        scanner: scanner.id,
+        site: site.id,
+      },
+      overrideAccess: true,
+      user: admin,
+    })
+    expect(freshProfile.configuration).toMatchObject({ noMdns: false })
+    const ids = [legacy.insertedId, explicitNull.insertedId, explicitFalse.insertedId]
+    try {
+      await payload.db.migrate({ migrations: [otterMdnsDefaults] as never })
+      for (const [index, expected] of [
+        { targets, noSnmp: true, noMdns: true },
+        { targets, noMdns: true },
+        { targets, noMdns: false },
+      ].entries()) {
+        expect(
+          await payload.findByID({
+            collection: 'otter-profiles',
+            id: String(ids[index]),
+            depth: 0,
+          }),
+        ).toMatchObject({ configuration: expected })
+      }
+      expect(
+        (
+          await payload.findByID({
+            collection: 'otter-runs',
+            id: existingRun.id,
+            depth: 0,
+          })
+        ).configSnapshot,
+      ).toEqual({ name: 'Legacy snapshot', targets })
+
+      const audit = await payload.find({
+        collection: 'audit-logs',
+        depth: 0,
+        where: {
+          and: [
+            { actorName: { equals: 'Versioned migration' } },
+            { targetCollection: { equals: 'otter-profiles' } },
+            { site: { equals: site.id } },
+          ],
+        },
+      })
+      expect(audit.totalDocs).toBe(2)
+      expect(audit.docs).toContainEqual(
+        expect.objectContaining({
+          actorName: 'Versioned migration',
+          documentID: String(legacy.insertedId),
+          changes: { configuration: { before: {}, after: { noMdns: true } } },
+        }),
+      )
+      expect(audit.docs).toContainEqual(
+        expect.objectContaining({
+          documentID: String(explicitNull.insertedId),
+          changes: {
+            configuration: {
+              before: { noMdns: null },
+              after: { noMdns: true },
+            },
+          },
+        }),
+      )
+      await expect(
+        otterMdnsDefaults.down({
+          payload,
+          req: await createLocalReq({}, payload),
+          session: undefined,
+        } as never),
+      ).rejects.toThrow(/not reversible/i)
+    } finally {
+      await payload.delete({ collection: 'otter-runs', id: existingRun.id })
+      await payload.delete({ collection: 'otter-profiles', id: freshProfile.id })
+      await profiles.deleteMany({ _id: { $in: ids } })
+      await payload.delete({ collection: 'users', id: admin.id })
+      await payload.delete({ collection: 'otter-scanners', id: scanner.id })
+      await payload.delete({ collection: 'sites', id: site.id })
+    }
+  })
+})
+
+describe('Otter MELSEC single-toggle migration', () => {
+  it('removes legacy configuration.melsec while preserving disabled state and leaving runs untouched', async () => {
+    const site = await payload.create({
+      collection: 'sites',
+      data: { name: `Otter MELSEC toggle ${randomUUID()}`, type: await siteTypeID(payload) },
+    })
+    const scanner = await payload.create({
+      collection: 'otter-scanners',
+      data: { name: `Otter MELSEC toggle scanner ${randomUUID()}`, site: site.id },
+    })
+    const profiles = payload.db.collections['otter-profiles'].collection
+    const ObjectId = payload.db.connection.base.Types.ObjectId
+    const targets = ['192.0.2.1']
+
+    const oldDefaultDisabled = await profiles.insertOne({
+      configuration: { targets, melsec: false, noMelsec: false, melsecEndpoints: [] },
+      name: 'Old default disabled MELSEC configuration',
+      scanner: new ObjectId(scanner.id),
+      site: new ObjectId(site.id),
+    })
+    const explicitEnabled = await profiles.insertOne({
+      configuration: { targets, melsec: true, noMelsec: false, melsecEndpoints: [] },
+      name: 'Explicitly enabled MELSEC configuration',
+      scanner: new ObjectId(scanner.id),
+      site: new ObjectId(site.id),
+    })
+    const conflictingBoth = await profiles.insertOne({
+      configuration: {
+        targets,
+        melsec: true,
+        noMelsec: true,
+        melsecEndpoints: ['tcp://192.0.2.1:5007'],
+      },
+      name: 'Conflicting MELSEC configuration',
+      scanner: new ObjectId(scanner.id),
+      site: new ObjectId(site.id),
+    })
+    const explicitEndpointsOnly = await profiles.insertOne({
+      configuration: {
+        targets,
+        melsec: false,
+        noMelsec: false,
+        melsecEndpoints: ['tcp://192.0.2.1:5007'],
+      },
+      name: 'Explicit endpoints MELSEC configuration',
+      scanner: new ObjectId(scanner.id),
+      site: new ObjectId(site.id),
+    })
+    const alreadyClean = await profiles.insertOne({
+      configuration: { targets, noMelsec: false, melsecEndpoints: [] },
+      name: 'Already clean MELSEC configuration',
+      scanner: new ObjectId(scanner.id),
+      site: new ObjectId(site.id),
+    })
+    const existingRun = await payload.create({
+      collection: 'otter-runs',
+      data: {
+        configSnapshot: { name: 'Existing MELSEC run', targets, melsec: true },
+        name: 'Existing run before MELSEC single-toggle migration',
+        scanner: scanner.id,
+        site: site.id,
+        status: 'completed',
+      },
+      overrideAccess: true,
+    })
+    const ids = [
+      oldDefaultDisabled.insertedId,
+      explicitEnabled.insertedId,
+      conflictingBoth.insertedId,
+      explicitEndpointsOnly.insertedId,
+      alreadyClean.insertedId,
+    ]
+    try {
+      await payload.db.migrate({ migrations: [otterMelsecSingleToggle] as never })
+      const rawProfiles = await Promise.all(ids.map((id) => profiles.findOne({ _id: id })))
+      expect(
+        rawProfiles.map((doc) => {
+          const configuration = doc?.configuration as Record<string, unknown>
+          return [
+            Object.hasOwn(configuration, 'melsec'),
+            configuration.noMelsec,
+            configuration.melsecEndpoints,
+          ]
+        }),
+      ).toEqual([
+        [false, true, []],
+        [false, false, []],
+        [false, true, ['tcp://192.0.2.1:5007']],
+        [false, false, ['tcp://192.0.2.1:5007']],
+        [false, false, []],
+      ])
+      expect(
+        (
+          await payload.findByID({
+            collection: 'otter-runs',
+            id: existingRun.id,
+            depth: 0,
+          })
+        ).configSnapshot,
+      ).toEqual({ name: 'Existing MELSEC run', targets, melsec: true })
+
+      await otterMelsecSingleToggle.up({
+        payload,
+        req: await createLocalReq({}, payload),
+        session: undefined,
+      } as never)
+
+      const audit = await payload.find({
+        collection: 'audit-logs',
+        depth: 0,
+        where: {
+          and: [
+            { actorName: { equals: 'Versioned migration' } },
+            { targetCollection: { equals: 'otter-profiles' } },
+            { site: { equals: site.id } },
+          ],
+        },
+      })
+      expect(audit.totalDocs).toBe(4)
+      expect(audit.docs).toContainEqual(
+        expect.objectContaining({
+          documentID: String(oldDefaultDisabled.insertedId),
+          changes: {
+            configuration: {
+              before: { melsec: false, melsecEndpoints: [], noMelsec: false },
+              after: { melsecEndpoints: [], noMelsec: true },
+            },
+          },
+        }),
+      )
+      await expect(
+        otterMelsecSingleToggle.down({
+          payload,
+          req: await createLocalReq({}, payload),
+          session: undefined,
+        } as never),
+      ).rejects.toThrow(/not reversible/i)
+    } finally {
+      await payload.delete({ collection: 'otter-runs', id: existingRun.id })
+      await profiles.deleteMany({ _id: { $in: ids } })
       await payload.delete({ collection: 'otter-scanners', id: scanner.id })
       await payload.delete({ collection: 'sites', id: site.id })
     }

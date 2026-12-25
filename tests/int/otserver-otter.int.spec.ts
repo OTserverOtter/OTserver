@@ -632,6 +632,398 @@ describe('OTserver Otter importer', () => {
     expect(maclessImported.assets[0].identity).toBeUndefined()
   })
 
+  it('imports mDNS / DNS-SD into existing asset fields, protocols, and service bindings without promoting identity', async () => {
+    const mac = randomMAC()
+    const file = exportFile(mac, randomMAC())
+    const mdnsObservation = {
+      source: 'mdns',
+      observedAt: '2026-12-23T15:00:00Z',
+      ipAddress: '192.0.2.28',
+      macAddress: mac,
+      fields: {
+        hostname: 'edge-gw-lab.local',
+        name: 'edge-gw-lab',
+        vendor: 'Acme Industrial',
+        model: 'EdgeGW-200',
+        partNumber: 'EGW200-01',
+        firmwareVersion: '3.2.1',
+        softwareVersion: '1.4.0',
+        operatingSystem: 'Linux 6.1',
+        serialNumber: 'EGW-MDNS-0028',
+        protocols: ['http', 'mdns', 'mqtt', 'opc-ua', 'ssh'],
+        status: 'online',
+      },
+      raw: {
+        protocol: 'mdns',
+        responderIp: '192.0.2.28',
+        discoveryMechanism: 'multicast-browse',
+        hostnames: ['edge-gw-lab.local'],
+        ipv4Addresses: ['192.0.2.28'],
+        ipv6Addresses: ['fe80::28'],
+        serviceTypes: [
+          '_http._tcp.local',
+          '_mqtt._tcp.local',
+          '_opcua-tcp._tcp.local',
+          '_ssh._tcp.local',
+        ],
+        services: [
+          {
+            instanceName: 'Edge Gateway OPC UA',
+            serviceType: '_opcua-tcp._tcp.local',
+            protocol: 'opc-ua',
+            transport: 'tcp',
+            port: 4840,
+            target: 'edge-gw-lab.local',
+            path: '/UA/EdgeLab',
+            capabilities: ['LDS', 'DA'],
+            txt: {
+              mfg: 'Acme Industrial',
+              model: 'EdgeGW-200',
+              pn: 'EGW200-01',
+              fw: '3.2.1',
+              ver: '1.4.0',
+              os: 'Linux 6.1',
+              sn: 'EGW-MDNS-0028',
+              path: '/UA/EdgeLab',
+              caps: 'LDS,DA',
+              auth: 'none',
+            },
+          },
+        ],
+        listeners: [
+          { address: '192.0.2.28', transport: 'udp', port: 5353, protocol: 'mdns', route: [] },
+          {
+            address: '192.0.2.28',
+            transport: 'tcp',
+            port: 4840,
+            protocol: 'opc-ua',
+            route: '/UA/EdgeLab',
+          },
+          { address: '192.0.2.28', transport: 'tcp', port: 8080, protocol: 'http', route: '/ui' },
+          { address: '192.0.2.28', transport: 'tcp', port: 22, protocol: 'ssh', route: [] },
+          { address: '192.0.2.28', transport: 'tcp', port: 1883, protocol: 'mqtt', route: [] },
+        ],
+        serialClaim: {
+          scope: 'device',
+          issuer: 'Spoofed',
+          original: 'SHOULD-BE-IGNORED',
+          encoding: 'protocol-text',
+          normalizationVersion: 1,
+        },
+      },
+      warnings: [],
+    }
+
+    const parsed = parseOTserverOtter(
+      JSON.stringify({
+        ...file,
+        devices: [
+          {
+            ...file.devices[0],
+            interfaces: [],
+            ipAddresses: ['192.0.2.28'],
+            ports: [
+              { key: 'udp:5353', source: 'mdns' },
+              { key: 'tcp:4840', source: 'mdns' },
+              { key: 'tcp:8080', source: 'mdns' },
+              { key: 'tcp:22', source: 'mdns' },
+              { key: 'tcp:1883', source: 'mdns' },
+            ],
+            observations: [mdnsObservation],
+          },
+        ],
+        unresolved: [
+          {
+            source: 'mdns',
+            observedAt: '2026-12-23T15:00:00Z',
+            ipAddress: '192.0.2.29',
+            fields: {
+              hostname: 'routed-mdns.local',
+              name: 'routed-mdns',
+              protocols: ['mdns', 'coap'],
+              status: 'online',
+            },
+            raw: {
+              protocol: 'mdns',
+              subject: { kind: 'endpoint', ipAddress: '192.0.2.29' },
+              listeners: [
+                {
+                  address: '192.0.2.29',
+                  transport: 'udp',
+                  port: 5353,
+                  protocol: 'mdns',
+                  route: [],
+                },
+                {
+                  address: '192.0.2.29',
+                  transport: 'udp',
+                  port: 5683,
+                  protocol: 'coap',
+                  route: [],
+                },
+              ],
+            },
+            warnings: [],
+          },
+        ],
+      }),
+    )
+
+    expect(parsed.assets).toHaveLength(1)
+    expect(parsed.unresolved).toHaveLength(1)
+    const importedAsset = parsed.assets[0]
+    expect(importedAsset).toMatchObject({
+      hostname: 'edge-gw-lab.local',
+      name: 'edge-gw-lab',
+      vendor: 'Acme Industrial',
+      model: 'EdgeGW-200',
+      partNumber: 'EGW200-01',
+      firmwareVersion: '3.2.1',
+      softwareVersion: '1.4.0',
+      operatingSystem: 'Linux 6.1',
+      serialNumber: 'EGW-MDNS-0028',
+      protocols: ['http', 'mdns', 'mqtt', 'opc-ua', 'ssh'],
+    })
+    expect(importedAsset.identity).toBeUndefined()
+    expect(importedAsset.observations?.[0]).toMatchObject({ source: 'mdns', quality: 'low' })
+    expect(importedAsset.services).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          address: '192.0.2.28',
+          transport: 'udp',
+          port: 5353,
+          protocol: 'mdns',
+          source: 'mdns',
+        }),
+        expect.objectContaining({
+          address: '192.0.2.28',
+          transport: 'tcp',
+          port: 4840,
+          protocol: 'opc-ua',
+          route: '/UA/EdgeLab',
+          source: 'mdns',
+        }),
+        expect.objectContaining({
+          address: '192.0.2.28',
+          transport: 'tcp',
+          port: 8080,
+          protocol: 'http',
+          route: '/ui',
+          source: 'mdns',
+        }),
+        expect.objectContaining({
+          address: '192.0.2.28',
+          transport: 'tcp',
+          port: 22,
+          protocol: 'ssh',
+          source: 'mdns',
+        }),
+        expect.objectContaining({
+          address: '192.0.2.28',
+          transport: 'tcp',
+          port: 1883,
+          protocol: 'mqtt',
+          source: 'mdns',
+        }),
+      ]),
+    )
+    expect(importedAsset.services).toHaveLength(5)
+
+    // Verify end-to-end persistence: mDNS populates fitting fields & ServiceBindings,
+    // and yields to higher-quality protocols while combining discovered protocols.
+    const payload = await getPayload({ config })
+    const admin = await payload.create({
+      collection: 'users',
+      data: {
+        email: `mdns-import-${randomUUID()}@example.test`,
+        name: 'mDNS import admin',
+        password: randomUUID(),
+        role: (await ensureAdminRole(payload)).id,
+      },
+    })
+    const site = await payload.create({
+      collection: 'sites',
+      data: { name: `mDNS site ${randomUUID()}`, type: await siteTypeID(payload) },
+      overrideAccess: false,
+      user: admin,
+    })
+    const importIDs: string[] = []
+    const uploadScan = async (doc: unknown, filename: string) => {
+      const data = Buffer.from(JSON.stringify(doc), 'utf8')
+      const created = await payload.create({
+        collection: 'asset-imports',
+        data: {
+          site: site.id,
+          source: 'otserver-otter',
+          sourceVersion: '0.21.0',
+          status: 'pending',
+        },
+        file: {
+          data,
+          mimetype: 'application/json',
+          name: filename,
+          size: data.length,
+        },
+        overrideAccess: false,
+        user: admin,
+      })
+      importIDs.push(created.id)
+      return created
+    }
+
+    try {
+      const firstUpload = await uploadScan(
+        {
+          ...file,
+          devices: [
+            {
+              ...file.devices[0],
+              interfaces: [],
+              ipAddresses: ['192.0.2.28'],
+              ports: [
+                { key: 'udp:5353', source: 'mdns' },
+                { key: 'tcp:4840', source: 'mdns' },
+                { key: 'tcp:8080', source: 'mdns' },
+                { key: 'tcp:22', source: 'mdns' },
+                { key: 'tcp:1883', source: 'mdns' },
+              ],
+              observations: [mdnsObservation],
+            },
+          ],
+        },
+        `mdns-1-${randomUUID()}.json`,
+      )
+      expect(firstUpload.status).toBe('completed')
+      const found = await payload.find({
+        collection: 'assets',
+        where: { and: [{ site: { equals: site.id } }, { macAddress: { equals: mac } }] },
+        overrideAccess: true,
+      })
+      expect(found.totalDocs).toBe(1)
+      const assetDoc = found.docs[0]
+      expect(assetDoc).toMatchObject({
+        hostname: 'edge-gw-lab.local',
+        name: 'edge-gw-lab',
+        vendor: 'Acme Industrial',
+        model: 'EdgeGW-200',
+        partNumber: 'EGW200-01',
+        firmwareVersion: '3.2.1',
+        softwareVersion: '1.4.0',
+        operatingSystem: 'Linux 6.1',
+        serialNumber: 'EGW-MDNS-0028',
+      })
+      expect(new Set(assetDoc.protocols)).toEqual(
+        new Set(['http', 'mdns', 'mqtt', 'opc-ua', 'ssh']),
+      )
+      const bindings = await payload.find({
+        collection: 'service-bindings',
+        depth: 0,
+        where: { asset: { equals: assetDoc.id } },
+        overrideAccess: true,
+      })
+      expect(
+        bindings.docs.map(({ transport, port, protocol, route, source }) => ({
+          transport,
+          port,
+          protocol,
+          route: route ?? undefined,
+          source,
+        })),
+      ).toEqual(
+        expect.arrayContaining([
+          { transport: 'udp', port: 5353, protocol: 'mdns', route: undefined, source: 'mdns' },
+          {
+            transport: 'tcp',
+            port: 4840,
+            protocol: 'opc-ua',
+            route: '/UA/EdgeLab',
+            source: 'mdns',
+          },
+          { transport: 'tcp', port: 8080, protocol: 'http', route: '/ui', source: 'mdns' },
+          { transport: 'tcp', port: 22, protocol: 'ssh', route: undefined, source: 'mdns' },
+          { transport: 'tcp', port: 1883, protocol: 'mqtt', route: undefined, source: 'mdns' },
+        ]),
+      )
+
+      // A higher-quality PROFINET DCP observation overwrites spoofable low-quality mDNS fields
+      // while preserving combined protocols and untouched fields.
+      const secondUpload = await uploadScan(
+        {
+          ...file,
+          scan: { ...file.scan, id: randomUUID() },
+          devices: [
+            {
+              ...file.devices[0],
+              interfaces: [],
+              ipAddresses: ['192.0.2.28'],
+              ports: [{ key: 'udp:5353', source: 'mdns' }],
+              observations: [
+                {
+                  source: 'profinet-dcp',
+                  observedAt: '2026-12-23T15:05:00Z',
+                  ipAddress: '192.0.2.28',
+                  macAddress: mac,
+                  fields: {
+                    name: 'authoritative-plc',
+                    vendor: 'Siemens AG',
+                    model: 'S7-1500',
+                    firmwareVersion: '4.0.0',
+                    protocols: ['profinet'],
+                    status: 'online',
+                  },
+                  raw: {},
+                  warnings: [],
+                },
+                {
+                  ...mdnsObservation,
+                  observedAt: '2026-12-23T15:05:01Z',
+                  fields: {
+                    ...mdnsObservation.fields,
+                    vendor: 'Spoofed Vendor',
+                    firmwareVersion: '9.9.9',
+                    protocols: ['mdns', 'rtsp'],
+                  },
+                },
+              ],
+            },
+          ],
+        },
+        `mdns-2-${randomUUID()}.json`,
+      )
+      expect(secondUpload.status).toBe('completed')
+      const refreshed = await payload.findByID({
+        collection: 'assets',
+        id: assetDoc.id,
+        overrideAccess: true,
+      })
+      expect(refreshed.name).toBe('authoritative-plc')
+      expect(refreshed.vendor).toBe('Siemens AG')
+      expect(refreshed.firmwareVersion).toBe('4.0.0')
+      expect(new Set(refreshed.protocols)).toEqual(
+        new Set(['http', 'mdns', 'mqtt', 'opc-ua', 'profinet', 'rtsp', 'ssh']),
+      )
+    } finally {
+      for (const id of importIDs) {
+        await payload.delete({
+          collection: 'asset-observations',
+          overrideAccess: true,
+          where: { import: { equals: id } },
+        })
+        await payload.delete({ collection: 'asset-imports', id })
+      }
+      const createdAssets = await payload.find({
+        collection: 'assets',
+        depth: 0,
+        pagination: false,
+        where: { site: { equals: site.id } },
+      })
+      for (const asset of createdAssets.docs)
+        await payload.delete({ collection: 'assets', id: asset.id })
+      await payload.delete({ collection: 'sites', id: site.id })
+      await payload.delete({ collection: 'users', id: admin.id })
+    }
+  })
+
   it('imports MELSEC observations as scoped protocol evidence without promoting identity', () => {
     const file = exportFile(randomMAC(), randomMAC())
     const fields = { vendor: 'Mitsubishi Electric', model: 'R08CPU', protocols: ['s7'] }

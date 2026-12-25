@@ -153,7 +153,8 @@ describe('Otter security and scheduling boundaries', () => {
         ...('fields' in field ? fieldNames(field.fields) : []),
         ...('tabs' in field ? field.tabs.flatMap((tab) => fieldNames(tab.fields)) : []),
       ])
-    const managed = ['output', 'serverUrl', 'apiKey']
+    // `melsec` is controller-derived from `noMelsec`/`noProtocols` and the scanner's `melsec-sweep-v1` capability.
+    const managed = ['output', 'serverUrl', 'apiKey', 'melsec']
     const encrypted = [
       'snmp',
       'opcuaCredentials',
@@ -207,9 +208,9 @@ describe('Otter security and scheduling boundaries', () => {
         disablePnEpm: true,
         noIoLink: true,
         noDpws: true,
+        noMdns: true,
         noModbusTcp: true,
         noMelsec: true,
-        melsec: true,
         melsecEndpoints: ['tcp://192.0.2.10:5007', 'udp://192.0.2.11:5007'],
         selfReport: true,
         noSnmp: true,
@@ -227,9 +228,9 @@ describe('Otter security and scheduling boundaries', () => {
       disablePnEpm: true,
       noIoLink: true,
       noDpws: true,
+      noMdns: true,
       noModbusTcp: true,
       noMelsec: true,
-      melsec: true,
       melsecEndpoints: ['tcp://192.0.2.10:5007', 'udp://192.0.2.11:5007'],
       selfReport: true,
       noSmb: true,
@@ -256,14 +257,17 @@ describe('Otter security and scheduling boundaries', () => {
     expect(() => validateOtterConfiguration({ targets: ['192.0.2.1'], noDpws: 'false' })).toThrow(
       /boolean/i,
     )
+    expect(() => validateOtterConfiguration({ targets: ['192.0.2.1'], noMdns: 'false' })).toThrow(
+      /boolean/i,
+    )
     expect(() =>
       validateOtterConfiguration({ targets: ['192.0.2.1'], noModbusTcp: 'false' }),
     ).toThrow(/boolean/i)
     expect(() => validateOtterConfiguration({ targets: ['192.0.2.1'], noMelsec: 'false' })).toThrow(
       /boolean/i,
     )
-    expect(() => validateOtterConfiguration({ targets: ['192.0.2.1'], melsec: 'true' })).toThrow(
-      /boolean/i,
+    expect(() => validateOtterConfiguration({ targets: ['192.0.2.1'], melsec: true })).toThrow(
+      /unsupported/i,
     )
     expect(() =>
       validateOtterConfiguration({ targets: ['192.0.2.1'], selfReport: 'true' }),

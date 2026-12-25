@@ -51,6 +51,7 @@ const sources: Record<string, DataQuality> = {
   https: 'low',
   iec61850: 'medium',
   lldp: 'medium',
+  mdns: 'low',
   melsec: 'high',
   'micro-otter': 'high',
   'modbus-tcp': 'medium',
@@ -417,7 +418,10 @@ export const parseOTserverOtter = (input: string): ImportResult => {
 
         const raw = record(observation.raw)
         const serialClaim =
-          source === 'profinet-dcp' || source === 'self-report' || source === 'micro-otter'
+          source === 'profinet-dcp' ||
+          source === 'self-report' ||
+          source === 'micro-otter' ||
+          source === 'mdns'
             ? {}
             : record(raw.serialClaim)
         const physicalEntities = array(raw.physicalEntities).map(record)
