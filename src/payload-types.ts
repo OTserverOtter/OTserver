@@ -97,6 +97,8 @@ export interface Config {
     vulnerabilities: Vulnerability;
     'vulnerability-feed-uploads': VulnerabilityFeedUpload;
     'audit-logs': AuditLog;
+    events: Event;
+    'event-acknowledgements': EventAcknowledgement;
     'worker-leases': WorkerLease;
     'worker-heartbeats': WorkerHeartbeat;
     'device-catalog': DeviceCatalog;
@@ -140,6 +142,8 @@ export interface Config {
     vulnerabilities: VulnerabilitiesSelect<false> | VulnerabilitiesSelect<true>;
     'vulnerability-feed-uploads': VulnerabilityFeedUploadsSelect<false> | VulnerabilityFeedUploadsSelect<true>;
     'audit-logs': AuditLogsSelect<false> | AuditLogsSelect<true>;
+    events: EventsSelect<false> | EventsSelect<true>;
+    'event-acknowledgements': EventAcknowledgementsSelect<false> | EventAcknowledgementsSelect<true>;
     'worker-leases': WorkerLeasesSelect<false> | WorkerLeasesSelect<true>;
     'worker-heartbeats': WorkerHeartbeatsSelect<false> | WorkerHeartbeatsSelect<true>;
     'device-catalog': DeviceCatalogSelect<false> | DeviceCatalogSelect<true>;
@@ -178,6 +182,8 @@ export interface Config {
       'maintenance-v1': TaskMaintenanceV1;
       'reapply-asset-classes-v1': TaskReapplyAssetClassesV1;
       'reapply-asset-tags-v1': TaskReapplyAssetTagsV1;
+      'server-release-check-v1': TaskServerReleaseCheckV1;
+      'event-cleanup-v1': TaskEventCleanupV1;
       inline: {
         input: unknown;
         output: unknown;
@@ -1690,6 +1696,14 @@ export interface UserRole {
    */
   approveChanges?: boolean | null;
   /**
+   * Receive in-application alerts for these event categories within permitted sites.
+   */
+  alertCategories?: ('system' | 'security' | 'inventory' | 'import' | 'otter' | 'change')[] | null;
+  /**
+   * Send email notifications to users with this role when email delivery is enabled in Application settings.
+   */
+  emailAlerts?: boolean | null;
+  /**
    * Each permission applies to the selected site and all descendants.
    */
   permissions?:
@@ -2016,6 +2030,60 @@ export interface AuditLog {
   createdAt: string;
 }
 /**
+ * In-application notifications targeted by role and optional site scope. Expired events are cleaned up automatically.
+ *
+ * This interface was referenced by `Config`'s JSON-Schema
+ * via the `definition` "events".
+ */
+export interface Event {
+  id: string;
+  eventKey?: string | null;
+  category: 'system' | 'security' | 'inventory' | 'import' | 'otter' | 'change';
+  severity: 'info' | 'warning' | 'critical';
+  title: string;
+  message: string;
+  /**
+   * Optional relative path inside OTserver starting with /.
+   */
+  link?: string | null;
+  audience: 'roles' | 'admins' | 'all';
+  /**
+   * Leave empty when emitting programmatically to target roles subscribed to the event category.
+   */
+  targetRoles?: (string | UserRole)[] | null;
+  /**
+   * Optional site scope. Non-administrator users must also have read access to this site.
+   */
+  site?: (string | null) | Site;
+  sourceCollection?: string | null;
+  sourceDocumentID?: string | null;
+  metadata?:
+    | {
+        [k: string]: unknown;
+      }
+    | unknown[]
+    | string
+    | number
+    | boolean
+    | null;
+  emailDispatchedAt?: string | null;
+  updatedAt: string;
+  createdAt: string;
+}
+/**
+ * This interface was referenced by `Config`'s JSON-Schema
+ * via the `definition` "event-acknowledgements".
+ */
+export interface EventAcknowledgement {
+  id: string;
+  event: string | Event;
+  user: string | User;
+  ackKey: string;
+  acknowledgedAt: string;
+  updatedAt: string;
+  createdAt: string;
+}
+/**
  * This interface was referenced by `Config`'s JSON-Schema
  * via the `definition` "worker-leases".
  */
@@ -2275,7 +2343,9 @@ export interface PayloadJob {
           | 'passive-status-v1'
           | 'maintenance-v1'
           | 'reapply-asset-classes-v1'
-          | 'reapply-asset-tags-v1';
+          | 'reapply-asset-tags-v1'
+          | 'server-release-check-v1'
+          | 'event-cleanup-v1';
         taskID: string;
         input?:
           | {
@@ -2320,6 +2390,8 @@ export interface PayloadJob {
         | 'maintenance-v1'
         | 'reapply-asset-classes-v1'
         | 'reapply-asset-tags-v1'
+        | 'server-release-check-v1'
+        | 'event-cleanup-v1'
       )
     | null;
   queue?: string | null;
@@ -3245,6 +3317,8 @@ export interface UserRolesSelect<T extends boolean = true> {
   isAdmin?: T;
   otterConfig?: T;
   approveChanges?: T;
+  alertCategories?: T;
+  emailAlerts?: T;
   permissions?:
     | T
     | {
@@ -3424,6 +3498,39 @@ export interface AuditLogsSelect<T extends boolean = true> {
   requestMethod?: T;
   requestPath?: T;
   changes?: T;
+  updatedAt?: T;
+  createdAt?: T;
+}
+/**
+ * This interface was referenced by `Config`'s JSON-Schema
+ * via the `definition` "events_select".
+ */
+export interface EventsSelect<T extends boolean = true> {
+  eventKey?: T;
+  category?: T;
+  severity?: T;
+  title?: T;
+  message?: T;
+  link?: T;
+  audience?: T;
+  targetRoles?: T;
+  site?: T;
+  sourceCollection?: T;
+  sourceDocumentID?: T;
+  metadata?: T;
+  emailDispatchedAt?: T;
+  updatedAt?: T;
+  createdAt?: T;
+}
+/**
+ * This interface was referenced by `Config`'s JSON-Schema
+ * via the `definition` "event-acknowledgements_select".
+ */
+export interface EventAcknowledgementsSelect<T extends boolean = true> {
+  event?: T;
+  user?: T;
+  ackKey?: T;
+  acknowledgedAt?: T;
   updatedAt?: T;
   createdAt?: T;
 }
@@ -3697,6 +3804,55 @@ export interface ApplicationSetting {
      */
     maxAgeDays?: number | null;
   };
+  events?: {
+    /**
+     * Automatically delete events and their acknowledgements older than this many days (1 to 3,650).
+     */
+    retentionDays?: number | null;
+    /**
+     * Check ghcr.io/otserverotter/otserver every 24 hours when running a tagged container image and notify Administrators and roles subscribed to System alerts when a newer release is available. Set OTSERVER_RELEASE_CHECKS=off to disable at the deployment level.
+     */
+    serverReleaseNotifications?: boolean | null;
+  };
+  serverReleaseCheck?: {
+    requestedAt?: string | null;
+    lastCheckedAt?: string | null;
+    latestVersion?: string | null;
+    lastNotifiedVersion?: string | null;
+    lastNotifiedAt?: string | null;
+    error?: string | null;
+    jobID?: string | null;
+  };
+  email?: {
+    /**
+     * Disabled by default. When enabled, OTserver delivers notification and system emails through Payload CMS using the SMTP settings below.
+     */
+    enabled?: boolean | null;
+    fromName?: string | null;
+    /**
+     * Sender email address. Required when email delivery is enabled.
+     */
+    fromAddress?: string | null;
+    /**
+     * SMTP server hostname or IP address. Required when email delivery is enabled.
+     */
+    host?: string | null;
+    port?: number | null;
+    /**
+     * Enable for implicit TLS connections (typically port 465).
+     */
+    secure?: boolean | null;
+    /**
+     * Upgrade plain connections with STARTTLS and fail if TLS is unavailable.
+     */
+    requireTLS?: boolean | null;
+    /**
+     * Optional. Leave blank if the SMTP server does not require authentication.
+     */
+    username?: string | null;
+    smtpPasswordCredential?: string | null;
+    smtpPasswordConfigured?: boolean | null;
+  };
   updatedAt?: string | null;
   createdAt?: string | null;
 }
@@ -3752,6 +3908,37 @@ export interface ApplicationSettingsSelect<T extends boolean = true> {
         enabled?: T;
         maxFiles?: T;
         maxAgeDays?: T;
+      };
+  events?:
+    | T
+    | {
+        retentionDays?: T;
+        serverReleaseNotifications?: T;
+      };
+  serverReleaseCheck?:
+    | T
+    | {
+        requestedAt?: T;
+        lastCheckedAt?: T;
+        latestVersion?: T;
+        lastNotifiedVersion?: T;
+        lastNotifiedAt?: T;
+        error?: T;
+        jobID?: T;
+      };
+  email?:
+    | T
+    | {
+        enabled?: T;
+        fromName?: T;
+        fromAddress?: T;
+        host?: T;
+        port?: T;
+        secure?: T;
+        requireTLS?: T;
+        username?: T;
+        smtpPasswordCredential?: T;
+        smtpPasswordConfigured?: T;
       };
   updatedAt?: T;
   createdAt?: T;
@@ -3900,6 +4087,33 @@ export interface TaskReapplyAssetTagsV1 {
     version: number;
   };
   output?: unknown;
+}
+/**
+ * This interface was referenced by `Config`'s JSON-Schema
+ * via the `definition` "TaskServer-release-check-v1".
+ */
+export interface TaskServerReleaseCheckV1 {
+  input: {
+    version: number;
+  };
+  output: {
+    status: string;
+    currentVersion?: string | null;
+    latestVersion?: string | null;
+    updateAvailable: boolean;
+  };
+}
+/**
+ * This interface was referenced by `Config`'s JSON-Schema
+ * via the `definition` "TaskEvent-cleanup-v1".
+ */
+export interface TaskEventCleanupV1 {
+  input: {
+    version: number;
+  };
+  output: {
+    deletedEvents: number;
+  };
 }
 /**
  * This interface was referenced by `Config`'s JSON-Schema

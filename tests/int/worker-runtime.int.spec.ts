@@ -2,8 +2,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
   acquireWorker: vi.fn(),
+  eventCleanup: vi.fn(async () => undefined),
   renewWorker: vi.fn(),
   metadataSync: vi.fn(async () => undefined),
+  serverReleaseCheck: vi.fn(async () => undefined),
   vulnerabilityFeedSync: vi.fn(async () => undefined),
   systemRequest: vi.fn(),
 }))
@@ -18,6 +20,10 @@ vi.mock('../../src/vulnerabilities/feeds', () => ({
 }))
 vi.mock('../../src/metadata/sync', () => ({ scheduleMetadataSync: mocks.metadataSync }))
 vi.mock('../../src/otter/releaseSync', () => ({ scheduleOtterReleaseSync: vi.fn() }))
+vi.mock('../../src/application/events', () => ({ scheduleEventCleanup: mocks.eventCleanup }))
+vi.mock('../../src/application/serverReleases', () => ({
+  scheduleServerReleaseCheck: mocks.serverReleaseCheck,
+}))
 vi.mock('../../src/integrations/payload/requests', () => ({
   systemRequest: mocks.systemRequest,
 }))
@@ -174,6 +180,8 @@ describe('worker runtime boundaries', () => {
     }
     mocks.acquireWorker.mockResolvedValueOnce({ ...fence, queue: 'maintenance' })
     await runWorker(payload as never, 'maintenance', controller.signal)
+    expect(mocks.eventCleanup).toHaveBeenCalledWith(payload)
+    expect(mocks.serverReleaseCheck).toHaveBeenCalledWith(payload)
     expect(
       mainRuns.every((args) =>
         ['reapply-asset-classes-v1', 'reapply-asset-tags-v1'].every((task) =>

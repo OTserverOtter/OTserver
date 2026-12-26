@@ -13,6 +13,7 @@ import {
   hideFromNonAdmins,
   relationshipID,
 } from '../access/authorization'
+import { EVENT_CATEGORY_OPTIONS } from '../domain/events'
 import { mongoSession } from '../integrations/payload/mongo'
 
 const ADMIN_ROLE_NAME = 'Admin'
@@ -161,6 +162,29 @@ export const UserRoles: CollectionConfig = {
       admin: {
         condition: (data) => !data.isAdmin,
         description: 'Approve production changes at sites where this role has write access.',
+      },
+    },
+    {
+      name: 'alertCategories',
+      label: 'Alert categories',
+      type: 'select',
+      hasMany: true,
+      defaultValue: [],
+      options: [...EVENT_CATEGORY_OPTIONS],
+      admin: {
+        condition: (data) => !data.isAdmin,
+        description:
+          'Receive in-application alerts for these event categories within permitted sites.',
+      },
+    },
+    {
+      name: 'emailAlerts',
+      label: 'Send email alerts',
+      type: 'checkbox',
+      defaultValue: true,
+      admin: {
+        description:
+          'Send email notifications to users with this role when email delivery is enabled in Application settings.',
       },
     },
     {

@@ -4,10 +4,12 @@ const mocks = vi.hoisted(() => ({
   acquireWorker: vi.fn(),
   authorization: { isAdmin: true },
   delay: vi.fn(async () => undefined),
+  eventCleanup: vi.fn(async () => undefined),
   metadataSync: vi.fn(async () => undefined),
   expireOtterLeases: vi.fn(async () => undefined),
   releaseSync: vi.fn(async () => undefined),
   renewWorker: vi.fn(),
+  serverReleaseCheck: vi.fn(async () => undefined),
   systemRequest: vi.fn(async () => ({ context: {} })),
   vulnerabilityFeedSync: vi.fn(async () => undefined),
 }))
@@ -29,6 +31,10 @@ vi.mock('../../src/vulnerabilities/feeds', () => ({
 }))
 vi.mock('../../src/otter/releaseSync', () => ({ scheduleOtterReleaseSync: mocks.releaseSync }))
 vi.mock('../../src/metadata/sync', () => ({ scheduleMetadataSync: mocks.metadataSync }))
+vi.mock('../../src/application/events', () => ({ scheduleEventCleanup: mocks.eventCleanup }))
+vi.mock('../../src/application/serverReleases', () => ({
+  scheduleServerReleaseCheck: mocks.serverReleaseCheck,
+}))
 
 vi.mock('../../src/otter/controller', () => ({
   expireOtterLeases: mocks.expireOtterLeases,
@@ -136,6 +142,16 @@ describe('worker diagnostics', () => {
         queueAgeSeconds: healthy ? expect.any(Number) : 0,
       })
       expect(body.lastSuccessfulMaintenanceAt).toBe(healthy ? '2026-01-01T00:00:00.000Z' : null)
+      expect(body.version).toBeNull()
+    }
+
+    vi.stubEnv('OTSERVER_VERSION', 'v0.27.0')
+    try {
+      const result = await workerDiagnostics({ payload: makePayload(true) } as never)
+      const body = await result.json()
+      expect(body.version).toBe('0.27.0')
+    } finally {
+      vi.unstubAllEnvs()
     }
   })
 
@@ -258,6 +274,8 @@ describe('worker scheduling and execution', () => {
     expect(mocks.releaseSync).toHaveBeenCalledTimes(1)
     expect(mocks.metadataSync).toHaveBeenCalledWith(payload)
     expect(mocks.vulnerabilityFeedSync).toHaveBeenCalledWith(payload)
+    expect(mocks.eventCleanup).toHaveBeenCalledWith(payload)
+    expect(mocks.serverReleaseCheck).toHaveBeenCalledWith(payload)
     expect(payload.jobs.run).toHaveBeenCalledWith(
       expect.objectContaining({ queue: 'maintenance', limit: 1, sequential: true }),
     )

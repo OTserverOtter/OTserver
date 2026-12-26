@@ -10,6 +10,8 @@ import { scheduleOtterReleaseSync } from '../otter/releaseSync'
 import { scheduleMetadataSync } from '../metadata/sync'
 import { scheduleVulnerabilityFeedSync } from '../vulnerabilities/feeds'
 import { scheduleAssetTagReapply } from '../tags/assign'
+import { scheduleEventCleanup } from '../application/events'
+import { scheduleServerReleaseCheck } from '../application/serverReleases'
 
 const OTTER_LEASE_SWEEP_MS = 15_000
 
@@ -138,6 +140,8 @@ export const runWorker = async (payload: Payload, queue: Queue, signal: AbortSig
           await withWorkerFence(fence, () => scheduleOtterReleaseSync(payload))
           await withWorkerFence(fence, () => scheduleMetadataSync(payload))
           await withWorkerFence(fence, () => scheduleAssetTagReapply(payload))
+          await withWorkerFence(fence, () => scheduleEventCleanup(payload))
+          await withWorkerFence(fence, () => scheduleServerReleaseCheck(payload))
           nextUpdaterCheck = Date.now() + 60_000
         }
       }

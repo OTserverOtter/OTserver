@@ -29,6 +29,9 @@ COPY --from=builder --chown=nextjs:nodejs /app/package.json /app/tsconfig.json .
 COPY --from=builder --chown=nextjs:nodejs /app/src ./src
 COPY --from=builder --chown=nextjs:nodejs /app/otserver-otter/micro-otter/contracts/inventory-v1.schema.json ./otserver-otter/micro-otter/contracts/inventory-v1.schema.json
 COPY --from=builder --chown=nextjs:nodejs /app/otserver-otter/contracts/scan-size-limits.json ./otserver-otter/contracts/scan-size-limits.json
+ARG OTSERVER_VERSION=""
+ENV OTSERVER_VERSION=${OTSERVER_VERSION}
+LABEL org.opencontainers.image.version="${OTSERVER_VERSION}"
 USER nextjs
 EXPOSE 3000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=5 CMD ["node", "-e", "fetch('http://127.0.0.1:3000/api/health/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]

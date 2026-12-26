@@ -3,6 +3,7 @@
 import { Button, Link, TextInput, useAuth, useConfig } from '@payloadcms/ui'
 import { useEffect, useRef, useState } from 'react'
 import { Brand } from '@/components/Brand'
+import NotificationBell from '@/components/NotificationBell'
 import type { Asset } from '@/payload-types'
 import { assetSearchHints } from '@/search/assetSearchHints'
 
@@ -24,14 +25,17 @@ export default function AssetSearchHeader() {
         <Brand alt="OTserver dashboard" />
       </Link>
       {permissions?.collections?.assets?.read && <AssetSearch admin={admin} api={api} />}
-      <a
-        className="asset-search-header__help"
-        href="https://www.otserver.org/docs/"
-        aria-label="OTserver documentation"
-        title="OTserver documentation"
-      >
-        ?
-      </a>
+      <div className="asset-search-header__utilities">
+        <NotificationBell />
+        <a
+          className="asset-search-header__help"
+          href="https://www.otserver.org/docs/"
+          aria-label="OTserver documentation"
+          title="OTserver documentation"
+        >
+          ?
+        </a>
+      </div>
     </header>
   )
 }

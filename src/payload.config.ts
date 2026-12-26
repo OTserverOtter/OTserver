@@ -22,6 +22,8 @@ import { AssetObservations } from './collections/AssetObservations'
 import { AssetVulnerabilityReviews } from './collections/AssetVulnerabilityReviews'
 import { AuditLogs, withAudit } from './collections/AuditLogs'
 import { Changes } from './collections/Changes'
+import { EventAcknowledgements } from './collections/EventAcknowledgements'
+import { Events } from './collections/Events'
 import { Sites } from './collections/Sites'
 import { SiteTypes, initializeSiteTypes } from './collections/SiteTypes'
 import { initializeAuthorization, UserRoles } from './collections/UserRoles'
@@ -58,6 +60,7 @@ import { initializeMetadataCatalog } from './metadata/initialize'
 import { DeviceCatalog } from './collections/DeviceCatalog'
 import { initializeAssetTags, TagGroups, Tags } from './collections/Tags'
 import { readAssetVulnerabilities } from './vulnerabilities/read'
+import { settingsEmailAdapter } from './integrations/payload/email'
 import { mcpTools } from './mcp/tools'
 
 const dirname = import.meta.dirname || path.resolve('src')
@@ -331,7 +334,7 @@ export default buildConfig({
             }
             // Listing a route is not a grant, but credential field names must not leak through generated schemas.
             const secretProperty = (name: string) =>
-              /credential|apikey|enrollmenttoken/i.test(name) ||
+              /credential|apikey|enrollmenttoken|password|secret/i.test(name) ||
               ['hash', 'salt', 'configSnapshot', 'importOverridesSnapshot'].includes(name)
             const scrub = (node: unknown): void => {
               if (Array.isArray(node)) return node.forEach(scrub)
@@ -389,12 +392,12 @@ export default buildConfig({
         openapi: {
           summary: 'Read worker and queue diagnostics',
           description:
-            'Administrator-only. Heartbeats, pending/failed counts, and queue age for the imports and maintenance queues, plus vulnerability feed status and the last successful maintenance time.',
+            'Administrator-only. Running OTserver version, heartbeats, pending/failed counts, and queue age for the imports and maintenance queues, plus vulnerability feed status and the last successful maintenance time.',
           security: [{ PayloadToken: [] }],
           responses: {
             '200': {
               description:
-                '{queues:[{queue,heartbeatAt,healthy,oldestPendingAt,queueAgeSeconds,pending,failed}],feeds:[{source,lastSyncedAt,status}],lastSuccessfulMaintenanceAt}',
+                '{version,queues:[{queue,heartbeatAt,healthy,oldestPendingAt,queueAgeSeconds,pending,failed}],feeds:[{source,lastSyncedAt,status}],lastSuccessfulMaintenanceAt}',
             },
             '403': { description: 'Administrator access required' },
           },
@@ -490,6 +493,8 @@ export default buildConfig({
     Vulnerabilities,
     VulnerabilityFeedUploads,
     AuditLogs,
+    Events,
+    EventAcknowledgements,
     WorkerLeases,
     WorkerHeartbeats,
     DeviceCatalog,
@@ -497,6 +502,7 @@ export default buildConfig({
     VulnerabilityFeeds,
   ].map(withAudit),
   globals: [ApplicationSettings],
+  email: settingsEmailAdapter,
   db: mongooseAdapter({
     url: process.env.DATABASE_URL,
     migrationDir: path.resolve(dirname, 'migrations'),

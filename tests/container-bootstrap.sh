@@ -60,10 +60,20 @@ trap 'exit 1' INT TERM
 
 if [ -z "${OTSERVER_TEST_IMAGE:-}" ]; then
   echo "Building the production image with $RUNTIME..."
-  "$RUNTIME" build --tag "$IMAGE" "$ROOT"
+  "$RUNTIME" build --build-arg "OTSERVER_VERSION=${OTSERVER_TEST_VERSION:-}" --tag "$IMAGE" "$ROOT"
 else
   "$RUNTIME" image inspect "$IMAGE" >/dev/null
 fi
+EXPECTED_VERSION="${OTSERVER_EXPECT_VERSION:-${OTSERVER_TEST_VERSION:-}}"
+if [ -n "$EXPECTED_VERSION" ]; then
+  IMAGE_LABEL_VERSION=$("$RUNTIME" image inspect --format '{{index .Config.Labels "org.opencontainers.image.version"}}' "$IMAGE")
+  if [ "$IMAGE_LABEL_VERSION" != "$EXPECTED_VERSION" ]; then
+    echo "Expected OCI label org.opencontainers.image.version='$EXPECTED_VERSION', got '$IMAGE_LABEL_VERSION'." >&2
+    exit 1
+  fi
+fi
+"$RUNTIME" run --rm --env EXPECTED_VERSION="$EXPECTED_VERSION" "$IMAGE" node -e \
+  'const assert = require("node:assert/strict"); const expected = process.env.EXPECTED_VERSION ?? ""; const actual = process.env.OTSERVER_VERSION ?? ""; if (expected) { assert.equal(actual, expected); } else { assert.equal(typeof actual, "string"); }'
 "$RUNTIME" run --rm "$IMAGE" node -e \
   'const assert = require("node:assert/strict"); assert.equal(process.env.NODE_OPTIONS, "--max-old-space-size=2048"); assert.ok(require("node:v8").getHeapStatistics().heap_size_limit >= 2048 * 1024 ** 2)'
 "$RUNTIME" run --rm --env NODE_OPTIONS=--max-old-space-size=768 "$IMAGE" node -e \
@@ -144,6 +154,7 @@ done
   --env OTSERVER_QUEUED_IMPORTS=on \
   --env OTSERVER_WORKER_MODE=external \
   --env OTSERVER_VULNERABILITY_FEEDS=off \
+  --env OTSERVER_RELEASE_CHECKS=off \
   --volume "$UPLOADS:/app/import-files" \
   "$IMAGE" >/dev/null
 
@@ -175,9 +186,15 @@ for worker in "$IMPORT_WORKER" "$MAINTENANCE_WORKER"; do
     --env OTSERVER_QUEUED_IMPORTS=on \
     --env OTSERVER_WORKER_MODE=external \
     --env OTSERVER_VULNERABILITY_FEEDS=off \
+    --env OTSERVER_RELEASE_CHECKS=off \
     --volume "$UPLOADS:/app/import-files:ro" \
     "$IMAGE" node_modules/.bin/tsx src/worker.ts "$queue" >/dev/null
   "$RUNTIME" exec "$worker" sh -c 'test ! -e /app/.env'
+  if [ -n "$EXPECTED_VERSION" ]; then
+    "$RUNTIME" exec "$worker" node -e \
+      'const assert = require("node:assert/strict"); assert.equal(process.env.OTSERVER_VERSION, process.argv[1])' \
+      "$EXPECTED_VERSION"
+  fi
 done
 
 "$RUNTIME" exec --interactive "$APP" node --import tsx --input-type=module <<'NODE'
@@ -455,6 +472,7 @@ NODE
   --env OTSERVER_OTTER_ENCRYPTION_KEY='0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef' \
   --env OTSERVER_WORKER_MODE=external \
   --env OTSERVER_VULNERABILITY_FEEDS=off \
+  --env OTSERVER_RELEASE_CHECKS=off \
   --volume "$UPLOADS:/app/import-files" \
   "$IMAGE" >/dev/null
 

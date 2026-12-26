@@ -23,13 +23,19 @@
     }
   }
 
+  &__utilities {
+    align-items: center;
+    display: inline-flex;
+    gap: 0.25rem;
+    grid-column: -2;
+    grid-row: 1;
+    justify-self: end;
+  }
+
   &__help {
     font-size: 1.25rem;
     font-weight: 600;
-    grid-column: -2;
-    grid-row: 1;
     justify-content: center;
-    justify-self: end;
     min-width: 44px;
   }
 

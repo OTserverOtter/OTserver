@@ -1,7 +1,10 @@
 services:
   otserver:
     image: otserver:local
-    build: ./
+    build:
+      context: ./
+      args:
+        OTSERVER_VERSION: ${OTSERVER_VERSION:-}
     restart: unless-stopped
     ports:
       - '3000:3000'
@@ -15,6 +18,7 @@ services:
       OTSERVER_OTTER_ENCRYPTION_KEY: ${OTSERVER_OTTER_ENCRYPTION_KEY:-}
       OTSERVER_QUEUED_IMPORTS: ${OTSERVER_QUEUED_IMPORTS:-off}
       OTSERVER_VULNERABILITY_FEEDS: ${OTSERVER_VULNERABILITY_FEEDS:-on}
+      OTSERVER_RELEASE_CHECKS: ${OTSERVER_RELEASE_CHECKS:-on}
       OTSERVER_WORKER_MODE: ${OTSERVER_WORKER_MODE:-standalone}
       NODE_OPTIONS: ${NODE_OPTIONS:---max-old-space-size=2048}
     volumes:
@@ -62,6 +66,7 @@ services:
       DATABASE_URL: mongodb://mongo:27017/otserver?replicaSet=rs0
       OTSERVER_SECRET: ${OTSERVER_SECRET:?Set OTSERVER_SECRET in .env}
       OTSERVER_VULNERABILITY_FEEDS: ${OTSERVER_VULNERABILITY_FEEDS:-on}
+      OTSERVER_RELEASE_CHECKS: ${OTSERVER_RELEASE_CHECKS:-on}
       OTSERVER_WORKER_MODE: external
       NODE_OPTIONS: ${NODE_OPTIONS:---max-old-space-size=2048}
     volumes:

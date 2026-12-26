@@ -129,6 +129,10 @@ describe('API documentation', () => {
       '/api/assets/export-vulnerability-management-csv',
       '/api/assets/export-vulnerability-audit-csv',
       '/api/asset-imports/{id}/retry',
+      // Notification bell endpoints for signed-in users
+      '/api/events/inbox',
+      '/api/events/acknowledge-all',
+      '/api/events/{id}/acknowledge',
       // Self-service auth and health
       '/api/users/login',
       '/api/users/me',
@@ -150,7 +154,13 @@ describe('API documentation', () => {
       '/api/asset-fields',
       '/api/otter-scanners',
       '/api/otter-profiles',
+      '/api/events',
+      '/api/events/test-email',
+      '/api/event-acknowledgements',
       '/api/globals/application-settings',
+      '/api/globals/application-settings/email-credentials',
+      '/api/globals/application-settings/release-status',
+      '/api/globals/application-settings/check-release',
       '/api/payload-jobs',
       '/api/payload-jobs/run',
       '/api/device-catalog/import',
@@ -181,6 +191,9 @@ describe('API documentation', () => {
     expect(contents).not.toContain('"apiKey":')
     expect(contents).not.toContain('configSnapshot')
     expect(contents).not.toContain('importOverridesSnapshot')
+    expect(contents).not.toContain('smtpPasswordCredential')
+    expect(contents).not.toContain('smtpPasswordConfigured')
+    expect(JSON.stringify(document.components.schemas)).not.toContain('"password":')
     for (const [, name] of contents.matchAll(/"#\/components\/schemas\/([^"]+)"/g))
       expect(document.components.schemas).toHaveProperty(name)
   })
@@ -220,7 +233,16 @@ describe('API documentation', () => {
       '/api/asset-fields',
       '/api/otter-scanners',
       '/api/otter-profiles',
+      '/api/events',
+      '/api/events/inbox',
+      '/api/events/acknowledge-all',
+      '/api/events/{id}/acknowledge',
+      '/api/events/test-email',
+      '/api/event-acknowledgements',
       '/api/globals/application-settings',
+      '/api/globals/application-settings/email-credentials',
+      '/api/globals/application-settings/release-status',
+      '/api/globals/application-settings/check-release',
       '/api/users/login',
       '/api/users/me',
       '/api/users/access',
@@ -292,6 +314,9 @@ describe('API documentation', () => {
     expect(contents).not.toContain('"apiKey":')
     expect(contents).not.toContain('configSnapshot')
     expect(contents).not.toContain('importOverridesSnapshot')
+    expect(contents).not.toContain('smtpPasswordCredential')
+    expect(contents).not.toContain('smtpPasswordConfigured')
+    expect(JSON.stringify(document.components.schemas)).not.toContain('"password":')
     for (const [, name] of contents.matchAll(/"#\/components\/schemas\/([^"]+)"/g))
       expect(document.components.schemas).toHaveProperty(name)
   })

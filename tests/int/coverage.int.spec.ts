@@ -144,6 +144,7 @@ describe('site authorization', () => {
       canConfigureOtter: false,
       isAdmin: false,
       readableSiteIDs: ['plant', 'archive', 'line'],
+      roleID: 'role-1',
       writableSiteIDs: ['plant', 'line'],
     })
     expect(await getAuthorization(req as never)).toBe(authorization)
@@ -194,6 +195,7 @@ describe('site authorization', () => {
       canConfigureOtter: false,
       isAdmin: false,
       readableSiteIDs: [],
+      roleID: null,
       writableSiteIDs: [],
     })
     const missing = request()

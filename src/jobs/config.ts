@@ -13,6 +13,8 @@ import { activeCatalog } from '../metadata/runtime'
 import { executeOtterReleaseSync, OTTER_RELEASE_SYNC_TASK } from '../otter/releaseSync'
 import { executePassiveStatus, PASSIVE_JOB_TASK, type PassiveJobInput } from '../otter/passive'
 import { executeMetadataSync, METADATA_SYNC_TASK } from '../metadata/sync'
+import { cleanupExpiredEvents, EVENT_CLEANUP_TASK } from '../application/events'
+import { executeServerReleaseCheck, SERVER_RELEASE_CHECK_TASK } from '../application/serverReleases'
 
 export const jobs: JobsConfig = {
   access: { run: () => false, queue: () => false, cancel: () => false },
@@ -283,6 +285,79 @@ export const jobs: JobsConfig = {
           throw new Error(sanitized)
         }
         return { output: {} }
+      },
+    },
+    {
+      slug: SERVER_RELEASE_CHECK_TASK,
+      retries: { attempts: 2, backoff: { type: 'exponential', delay: 60_000 } },
+      inputSchema: [{ name: 'version', type: 'number', required: true }],
+      outputSchema: [
+        { name: 'status', type: 'text', required: true },
+        { name: 'currentVersion', type: 'text' },
+        { name: 'latestVersion', type: 'text' },
+        { name: 'updateAvailable', type: 'checkbox', required: true },
+      ],
+      handler: async ({ input, req, job }) => {
+        if (input.version !== 1 || currentWorker()?.queue !== 'maintenance')
+          throw new JobCancelledError('Unsupported worker input or execution context.')
+        const started = Date.now()
+        try {
+          const result = await executeServerReleaseCheck(req.payload)
+          req.payload.logger.info({
+            event: 'server-release-check.completed',
+            jobID: job.id,
+            attempt: (job.totalTried || 0) + 1,
+            durationMs: Date.now() - started,
+            ...result,
+          })
+          return { output: result }
+        } catch (error) {
+          const sanitized = safeFailure(error)
+          req.payload.logger.warn({
+            event: 'server-release-check.job-failed',
+            jobID: job.id,
+            attempt: (job.totalTried || 0) + 1,
+            durationMs: Date.now() - started,
+            error: sanitized,
+          })
+          if (transientFailure(error)) throw new Error(sanitized)
+          if ((error as { status?: number }).status === 503) throw error
+          throw new JobCancelledError(error instanceof APIError ? error.message : sanitized)
+        }
+      },
+    },
+    {
+      slug: EVENT_CLEANUP_TASK,
+      retries: { attempts: 2, backoff: { type: 'exponential', delay: 30_000 } },
+      inputSchema: [{ name: 'version', type: 'number', required: true }],
+      outputSchema: [{ name: 'deletedEvents', type: 'number', required: true }],
+      handler: async ({ input, req, job }) => {
+        if (input.version !== 1 || currentWorker()?.queue !== 'maintenance')
+          throw new JobCancelledError('Unsupported worker input or execution context.')
+        const started = Date.now()
+        try {
+          const result = await cleanupExpiredEvents(req.payload, req)
+          req.payload.logger.info({
+            event: 'event-cleanup.completed',
+            jobID: job.id,
+            attempt: (job.totalTried || 0) + 1,
+            durationMs: Date.now() - started,
+            deletedEvents: result.deletedEvents,
+            retentionDays: result.retentionDays,
+          })
+          return { output: { deletedEvents: result.deletedEvents } }
+        } catch (error) {
+          const sanitized = safeFailure(error)
+          req.payload.logger.warn({
+            event: 'event-cleanup.failed',
+            jobID: job.id,
+            attempt: (job.totalTried || 0) + 1,
+            durationMs: Date.now() - started,
+            error: sanitized,
+          })
+          if (!transientFailure(error)) throw new JobCancelledError(sanitized)
+          throw new Error(sanitized)
+        }
       },
     },
   ],

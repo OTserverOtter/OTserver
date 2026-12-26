@@ -2,11 +2,21 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import config from '@/payload.config'
 import { createLocalReq, getPayload } from 'payload'
 import { randomUUID } from 'node:crypto'
-import { ApplicationSettings } from '../../src/globals/ApplicationSettings'
+import {
+  ApplicationSettings,
+  getEmailCredentials,
+  setEmailCredentials,
+} from '../../src/globals/ApplicationSettings'
 import { ensureAdminRole } from '../../src/collections/UserRoles'
 import {
+  changeManagementEnabled,
   configuredControllerURL,
+  isServerReleaseCheckEnvDisabled,
+  passiveStatusQueued,
   readAssetImportCleanupSettings,
+  readEmailSettings,
+  readEventRetentionDays,
+  readServerReleaseNotificationsEnabled,
   queuedImportsEnabled,
   readApplicationSettings,
   readVulnerabilityFeedSettings,
@@ -91,6 +101,22 @@ describe('administrator application settings', () => {
     await expect(readVulnerabilityFeedSettings(payload as never)).rejects.toThrow('interval')
     process.env.OTSERVER_QUEUED_IMPORTS = 'off'
     await expect(queuedImportsEnabled(payload as never)).resolves.toBe(false)
+    settings = { changeManagementEnabled: true, queuePassiveStatus: false }
+    await expect(changeManagementEnabled({ payload } as never)).resolves.toBe(true)
+    await expect(passiveStatusQueued(payload as never)).resolves.toBe(false)
+    settings = {}
+    await expect(changeManagementEnabled({ payload } as never)).resolves.toBe(false)
+    await expect(passiveStatusQueued(payload as never)).resolves.toBe(true)
+    expect(isServerReleaseCheckEnvDisabled({ OTSERVER_RELEASE_CHECKS: 'off' })).toBe(true)
+    expect(isServerReleaseCheckEnvDisabled({ OTSERVER_RELEASE_CHECKS: 'on' })).toBe(false)
+    await expect(readServerReleaseNotificationsEnabled(payload as never)).resolves.toBe(true)
+    await expect(
+      readServerReleaseNotificationsEnabled(payload as never, undefined, {
+        OTSERVER_RELEASE_CHECKS: 'off',
+      }),
+    ).resolves.toBe(false)
+    settings = { events: { serverReleaseNotifications: false } }
+    await expect(readServerReleaseNotificationsEnabled(payload as never)).resolves.toBe(false)
   })
 
   it('accepts secure remote and loopback URLs, and rejects unsafe controller URLs', () => {
@@ -152,9 +178,71 @@ describe('administrator application settings', () => {
     const doc = { controllerURL: 'https://otserver.example', queuedImports: 'enabled' }
 
     await expect(invoke(startTransaction, { args, operation: 'update', req })).resolves.toBe(args)
+    await expect(invoke(startTransaction, { args, operation: 'read', req })).resolves.toBe(args)
     await expect(
       invoke(auditChange, { doc, previousDoc: { queuedImports: 'deployment' }, req }),
     ).resolves.toBe(doc)
+
+    // Exercise normalizeSettings directly for edge-case validation & credential preservation paths.
+    const normalize = ApplicationSettings.hooks!.beforeChange![0]!
+    const mockFindGlobal = vi.fn(async () => ({
+      email: { smtpPasswordCredential: 'v1:secret.a.b.c', smtpPasswordConfigured: true },
+    }))
+    const normReq = { context: {}, payload: { findGlobal: mockFindGlobal } }
+    const preserved = (await invoke(normalize, {
+      data: {
+        email: { enabled: false, fromName: ' Ops ', host: ' smtp.local ', fromAddress: ' a@b.co ' },
+      },
+      originalDoc: {},
+      req: normReq,
+    })) as { email: Record<string, unknown> }
+    expect(preserved.email.smtpPasswordCredential).toBe('v1:secret.a.b.c')
+    expect(preserved.email.smtpPasswordConfigured).toBe(true)
+    expect(preserved.email.port).toBe(587)
+
+    await expect(
+      invoke(normalize, {
+        data: { email: { host: 'bad host' } },
+        originalDoc: {},
+        req: normReq,
+      }),
+    ).rejects.toMatchObject({ status: 400 })
+    await expect(
+      invoke(normalize, {
+        data: { email: { fromAddress: 'bad-email' } },
+        originalDoc: {},
+        req: normReq,
+      }),
+    ).rejects.toMatchObject({ status: 400 })
+    await expect(
+      invoke(normalize, {
+        data: { email: { port: 99999 } },
+        originalDoc: {},
+        req: normReq,
+      }),
+    ).rejects.toMatchObject({ status: 400 })
+    await expect(
+      invoke(normalize, {
+        data: { email: { username: 'bad\nuser' } },
+        originalDoc: {},
+        req: normReq,
+      }),
+    ).rejects.toMatchObject({ status: 400 })
+    // Fallback when neither originalDoc.email nor payload.findGlobal exists
+    const noPayload = (await invoke(normalize, {
+      data: { email: { enabled: false } },
+      originalDoc: {},
+      req: { context: {}, payload: {} },
+    })) as { email: Record<string, unknown> }
+    expect(noPayload.email.smtpPasswordCredential).toBeNull()
+    expect(noPayload.email.smtpPasswordConfigured).toBe(false)
+    // Non-object customCsafFeeds entry passes through unchanged
+    const rawFeed = (await invoke(normalize, {
+      data: { vulnerabilityFeeds: { customCsafFeeds: ['raw-entry'] } },
+      originalDoc: {},
+      req: normReq,
+    })) as { vulnerabilityFeeds: { customCsafFeeds: unknown[] } }
+    expect(rawFeed.vulnerabilityFeeds.customCsafFeeds).toEqual(['raw-entry'])
     expect(payload.create).toHaveBeenCalledWith(
       expect.objectContaining({
         collection: 'audit-logs',
@@ -205,8 +293,76 @@ describe('administrator application settings', () => {
             expect.objectContaining({ name: 'maxAgeDays', type: 'number', defaultValue: 90 }),
           ]),
         }),
+        expect.objectContaining({
+          name: 'events',
+          type: 'group',
+          label: 'Notifications & events',
+          fields: expect.arrayContaining([
+            expect.objectContaining({
+              name: 'retentionDays',
+              type: 'number',
+              defaultValue: 14,
+              min: 1,
+              max: 3650,
+            }),
+          ]),
+        }),
+        expect.objectContaining({
+          name: 'email',
+          type: 'group',
+          label: 'Email notifications',
+          fields: expect.arrayContaining([
+            expect.objectContaining({ name: 'enabled', type: 'checkbox', defaultValue: false }),
+            expect.objectContaining({ name: 'fromName', type: 'text', defaultValue: 'OTserver' }),
+            expect.objectContaining({ name: 'fromAddress', type: 'text' }),
+            expect.objectContaining({ name: 'host', type: 'text' }),
+            expect.objectContaining({ name: 'port', type: 'number', defaultValue: 587 }),
+            expect.objectContaining({ name: 'secure', type: 'checkbox', defaultValue: false }),
+            expect.objectContaining({ name: 'requireTLS', type: 'checkbox', defaultValue: true }),
+            expect.objectContaining({ name: 'username', type: 'text' }),
+            expect.objectContaining({ name: 'smtpPasswordCredential', type: 'text' }),
+            expect.objectContaining({
+              name: 'smtpPasswordConfigured',
+              type: 'checkbox',
+              defaultValue: false,
+            }),
+            expect.objectContaining({ name: 'smtpPasswordControl', type: 'ui' }),
+          ]),
+        }),
       ]),
     )
+
+    const emailGroup = ApplicationSettings.fields.find(
+      (field) => field.type === 'group' && 'name' in field && field.name === 'email',
+    ) as unknown as {
+      fields: {
+        name: string
+        access?: { read?: () => boolean; update?: () => boolean }
+        admin?: { condition?: (data: unknown, sibling: Record<string, unknown>) => boolean }
+      }[]
+    }
+    const credentialField = emailGroup.fields.find((f) => f.name === 'smtpPasswordCredential')
+    expect(credentialField?.access?.read?.()).toBe(false)
+    expect(credentialField?.access?.update?.()).toBe(false)
+    const configuredField = emailGroup.fields.find((f) => f.name === 'smtpPasswordConfigured')
+    expect(configuredField?.access?.update?.()).toBe(false)
+    const requireTlsField = emailGroup.fields.find((f) => f.name === 'requireTLS')
+    expect(requireTlsField?.admin?.condition?.({}, { enabled: false, secure: false })).toBe(false)
+    expect(requireTlsField?.admin?.condition?.({}, { enabled: true, secure: false })).toBe(true)
+    expect(requireTlsField?.admin?.condition?.({}, { enabled: true, secure: true })).toBe(false)
+    for (const name of [
+      'fromName',
+      'fromAddress',
+      'host',
+      'port',
+      'secure',
+      'username',
+      'smtpPasswordControl',
+    ]) {
+      const cond = emailGroup.fields.find((f) => f.name === name)?.admin?.condition
+      expect(cond?.({}, { enabled: false })).toBe(false)
+      expect(cond?.({}, { enabled: true })).toBe(true)
+    }
 
     const cleanupFields = (
       ApplicationSettings.fields.find(
@@ -261,6 +417,21 @@ describe('administrator application settings', () => {
       controllerURL?: string | null
       queuedImports?: 'deployment' | 'enabled' | 'disabled' | null
       metadataImports?: boolean | null
+      events?: {
+        retentionDays?: number | null
+      }
+      email?: {
+        enabled?: boolean | null
+        fromName?: string | null
+        fromAddress?: string | null
+        host?: string | null
+        port?: number | null
+        secure?: boolean | null
+        requireTLS?: boolean | null
+        username?: string | null
+        smtpPasswordCredential?: string | null
+        smtpPasswordConfigured?: boolean | null
+      }
       assetImportCleanup?: {
         enabled?: boolean
         maxFiles?: number
@@ -316,6 +487,17 @@ describe('administrator application settings', () => {
           controllerURL: ' https://saved.example ',
           queuedImports: 'disabled',
           metadataImports: true,
+          events: { retentionDays: 21 },
+          email: {
+            enabled: true,
+            fromName: ' Plant Alerts ',
+            fromAddress: ' alerts@plant.example ',
+            host: ' smtp.plant.example ',
+            port: 587,
+            secure: false,
+            requireTLS: true,
+            username: ' notifier ',
+          },
           assetImportCleanup: { enabled: true, maxFiles: 500, maxAgeDays: 60 },
           vulnerabilityFeeds: {
             automaticUpdates: false,
@@ -332,6 +514,17 @@ describe('administrator application settings', () => {
         controllerURL: 'https://saved.example',
         queuedImports: 'disabled',
         metadataImports: true,
+        events: { retentionDays: 21 },
+        email: {
+          enabled: true,
+          fromName: 'Plant Alerts',
+          fromAddress: 'alerts@plant.example',
+          host: 'smtp.plant.example',
+          port: 587,
+          secure: false,
+          requireTLS: true,
+          username: 'notifier',
+        },
         assetImportCleanup: { enabled: true, maxFiles: 500, maxAgeDays: 60 },
         vulnerabilityFeeds: {
           automaticUpdates: false,
@@ -340,6 +533,237 @@ describe('administrator application settings', () => {
             { name: 'Vendor', type: 'rolie', url: 'https://feeds.vendor.org/csaf/feed.json' },
           ],
         },
+      })
+      await expect(readEventRetentionDays(payload, adminReq)).resolves.toBe(21)
+      await expect(readEmailSettings(payload, adminReq)).resolves.toMatchObject({
+        enabled: true,
+        fromName: 'Plant Alerts',
+        fromAddress: 'alerts@plant.example',
+        host: 'smtp.plant.example',
+        port: 587,
+        secure: false,
+        requireTLS: true,
+        username: 'notifier',
+        password: null,
+        configured: false,
+      })
+
+      // Enabled email rejects missing host/fromAddress and header injection.
+      await expect(
+        settingsAPI.updateGlobal({
+          slug: 'application-settings',
+          data: { email: { enabled: true, host: '', fromAddress: 'alerts@plant.example' } },
+          overrideAccess: false,
+          req: adminReq,
+        }),
+      ).rejects.toMatchObject({ status: 400 })
+      await expect(
+        settingsAPI.updateGlobal({
+          slug: 'application-settings',
+          data: { email: { enabled: true, host: 'smtp.plant.example', fromAddress: '' } },
+          overrideAccess: false,
+          req: adminReq,
+        }),
+      ).rejects.toMatchObject({ status: 400 })
+      await expect(
+        settingsAPI.updateGlobal({
+          slug: 'application-settings',
+          data: {
+            email: {
+              enabled: true,
+              host: 'smtp.plant.example',
+              fromAddress: 'alerts@plant.example',
+              fromName: 'Bad\r\nName',
+            },
+          },
+          overrideAccess: false,
+          req: adminReq,
+        }),
+      ).rejects.toMatchObject({ status: 400 })
+
+      // Email credentials endpoints: enforce auth, admin role, same-origin, validation, encryption, preservation, redaction, and clear.
+      const makeEndpointReq = async (
+        user: typeof admin | typeof reader | undefined,
+        opts: {
+          origin?: string
+          url?: string
+          body?: unknown
+          rawBody?: string
+          omitJson?: boolean
+          extraHeaders?: Record<string, string>
+        } = {},
+      ) => {
+        const localReq = await createLocalReq({ ...(user ? { user } : {}) }, payload)
+        const headers = new Headers(localReq.headers)
+        if (opts.origin !== undefined) headers.set('origin', opts.origin)
+        for (const [k, v] of Object.entries(opts.extraHeaders || {})) headers.set(k, v)
+        return Object.assign(localReq, {
+          headers,
+          method: 'POST',
+          url:
+            opts.url ?? 'https://saved.example/api/globals/application-settings/email-credentials',
+          json: opts.omitJson
+            ? undefined
+            : opts.rawBody !== undefined
+              ? async () => JSON.parse(opts.rawBody!)
+              : opts.body !== undefined
+                ? async () => opts.body
+                : undefined,
+        })
+      }
+
+      await expect(getEmailCredentials(await makeEndpointReq(undefined))).rejects.toMatchObject({
+        status: 401,
+      })
+      await expect(getEmailCredentials(await makeEndpointReq(reader))).rejects.toMatchObject({
+        status: 403,
+      })
+      const initialCredRes = await getEmailCredentials(await makeEndpointReq(admin))
+      expect(initialCredRes.headers.get('cache-control')).toBe('private, no-store')
+      expect(await initialCredRes.json()).toEqual({ configured: false })
+
+      await expect(
+        setEmailCredentials(
+          await makeEndpointReq(reader, {
+            origin: 'https://saved.example',
+            body: { password: 'pw' },
+          }),
+        ),
+      ).rejects.toMatchObject({ status: 403 })
+      await expect(
+        setEmailCredentials(await makeEndpointReq(admin, { body: { password: 'pw' } })),
+      ).rejects.toMatchObject({ status: 403 })
+      await expect(
+        setEmailCredentials(
+          await makeEndpointReq(admin, {
+            origin: 'https://evil.example',
+            body: { password: 'pw' },
+          }),
+        ),
+      ).rejects.toMatchObject({ status: 403 })
+      await expect(
+        setEmailCredentials(
+          await makeEndpointReq(admin, {
+            origin: 'not-a-url',
+            body: { password: 'pw' },
+          }),
+        ),
+      ).rejects.toMatchObject({ status: 403 })
+      await expect(
+        setEmailCredentials(
+          await makeEndpointReq(admin, { origin: 'https://saved.example', omitJson: true }),
+        ),
+      ).rejects.toMatchObject({ status: 400 })
+      await expect(
+        setEmailCredentials(
+          await makeEndpointReq(admin, { origin: 'https://saved.example', rawBody: '{invalid' }),
+        ),
+      ).rejects.toMatchObject({ status: 400 })
+      await expect(
+        setEmailCredentials(
+          await makeEndpointReq(admin, {
+            origin: 'https://proxy.example',
+            url: '/api/globals/application-settings/email-credentials',
+            extraHeaders: {
+              'x-forwarded-host': 'proxy.example',
+              'x-forwarded-proto': 'https',
+            },
+            body: { password: '   ' },
+          }),
+        ),
+      ).rejects.toMatchObject({ status: 400 })
+      await expect(
+        setEmailCredentials(
+          await makeEndpointReq(admin, { origin: 'https://saved.example', body: ['not-object'] }),
+        ),
+      ).rejects.toMatchObject({ status: 400 })
+      await expect(
+        setEmailCredentials(
+          await makeEndpointReq(admin, {
+            origin: 'https://saved.example',
+            body: { password: '   ' },
+          }),
+        ),
+      ).rejects.toMatchObject({ status: 400 })
+
+      const secretPassword = `smtp-secret-${randomUUID()}`
+      const setRes = await setEmailCredentials(
+        await makeEndpointReq(admin, {
+          origin: 'https://saved.example',
+          body: { password: secretPassword },
+        }),
+      )
+      expect(setRes.status).toBe(200)
+      expect(setRes.headers.get('cache-control')).toBe('private, no-store')
+      expect(await setRes.json()).toEqual({ configured: true })
+
+      const afterSetStatus = await getEmailCredentials(await makeEndpointReq(admin))
+      expect(await afterSetStatus.json()).toEqual({ configured: true })
+
+      // Ordinary admin read must never return the encrypted credential field.
+      const adminRead = await settingsAPI.findGlobal({
+        slug: 'application-settings',
+        depth: 0,
+        overrideAccess: false,
+        req: adminReq,
+      })
+      expect(adminRead.email?.smtpPasswordCredential).toBeUndefined()
+
+      // Server-side reader decrypts the stored password cleanly.
+      const decrypted = await readEmailSettings(payload, adminReq)
+      expect(decrypted.configured).toBe(true)
+      expect(decrypted.password).toBe(secretPassword)
+
+      // Saving other settings through updateGlobal preserves the stored SMTP password.
+      await settingsAPI.updateGlobal({
+        slug: 'application-settings',
+        data: {
+          email: {
+            enabled: true,
+            fromName: 'Updated Ops',
+            fromAddress: 'alerts@plant.example',
+            host: 'smtp2.plant.example',
+            port: 587,
+            secure: false,
+            requireTLS: true,
+            username: 'notifier',
+          },
+        },
+        overrideAccess: false,
+        req: adminReq,
+      })
+      const afterNormalSave = await readEmailSettings(payload, adminReq)
+      expect(afterNormalSave.host).toBe('smtp2.plant.example')
+      expect(afterNormalSave.configured).toBe(true)
+      expect(afterNormalSave.password).toBe(secretPassword)
+
+      // Audit logs must record credential updates with redacted secret values and never the plaintext password.
+      const credentialAudits = await payload.find({
+        collection: 'audit-logs',
+        depth: 0,
+        limit: 10,
+        overrideAccess: true,
+        req: adminReq,
+        sort: '-createdAt',
+        where: { targetCollection: { equals: 'application-settings' } },
+      })
+      expect(JSON.stringify(credentialAudits.docs)).not.toContain(secretPassword)
+      expect(
+        credentialAudits.docs.some((entry) => JSON.stringify(entry.changes).includes('[REDACTED]')),
+      ).toBe(true)
+
+      // Clearing the password via loopback alias origin succeeds and wipes the stored secret.
+      const clearRes = await setEmailCredentials(
+        await makeEndpointReq(admin, {
+          origin: 'http://127.0.0.1:3000',
+          url: 'http://localhost:3000/api/globals/application-settings/email-credentials',
+          body: { clear: true },
+        }),
+      )
+      expect(await clearRes.json()).toEqual({ configured: false })
+      await expect(readEmailSettings(payload, adminReq)).resolves.toMatchObject({
+        configured: false,
+        password: null,
       })
       await expect(readApplicationSettings(payload, adminReq)).resolves.toMatchObject({
         metadataImports: true,
@@ -365,20 +789,30 @@ describe('administrator application settings', () => {
       const audits = await payload.find({
         collection: 'audit-logs',
         depth: 0,
-        limit: 5,
+        limit: 10,
         overrideAccess: true,
         req: adminReq,
         sort: '-createdAt',
         where: { targetCollection: { equals: 'application-settings' } },
       })
-      expect(audits.docs[0]).toMatchObject({
-        action: 'update',
-        actorEmail: admin.email,
-        changes: {
-          controllerURL: { after: 'https://saved.example' },
-          queuedImports: { after: 'disabled' },
-        },
-      })
+      expect(audits.docs).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            action: 'update',
+            actorEmail: admin.email,
+            changes: expect.objectContaining({
+              controllerURL: expect.objectContaining({ after: 'https://saved.example' }),
+              queuedImports: expect.objectContaining({ after: 'disabled' }),
+            }),
+          }),
+          expect.objectContaining({
+            action: 'update',
+            actorEmail: admin.email,
+            requestMethod: 'POST',
+            requestPath: '/api/globals/application-settings/email-credentials',
+          }),
+        ]),
+      )
     } finally {
       await settingsAPI.updateGlobal({
         slug: 'application-settings',
@@ -386,6 +820,19 @@ describe('administrator application settings', () => {
           controllerURL: previous.controllerURL || '',
           queuedImports: previous.queuedImports || 'deployment',
           metadataImports: previous.metadataImports ?? false,
+          events: previous.events ?? { retentionDays: 14 },
+          email: previous.email ?? {
+            enabled: false,
+            fromName: 'OTserver',
+            fromAddress: '',
+            host: '',
+            port: 587,
+            secure: false,
+            requireTLS: true,
+            username: '',
+            smtpPasswordCredential: null,
+            smtpPasswordConfigured: false,
+          },
           assetImportCleanup: previous.assetImportCleanup ?? {
             enabled: false,
             maxFiles: 1000,
