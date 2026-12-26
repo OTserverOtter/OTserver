@@ -148,11 +148,12 @@ export const parseNextLinkURL = (
   if (!linkHeader || !linkHeader.trim()) return null
   for (const rawEntry of linkHeader.split(',')) {
     const entry = rawEntry.trim()
-    if (!entry) continue
-    const match = /^<([^>]+)>((?:\s*;\s*[^;]+)*)$/.exec(entry)
-    if (!match) continue
-    const target = match[1].trim()
-    const params = match[2]
+    if (!entry || !entry.startsWith('<')) continue
+    const closeIndex = entry.indexOf('>')
+    if (closeIndex <= 1) continue
+    const target = entry.slice(1, closeIndex).trim()
+    const params = entry.slice(closeIndex + 1)
+    if (params && !/^\s*;/.test(params)) continue
     let isNext = false
     for (const rawParam of params.split(';').slice(1)) {
       const [key, ...rest] = rawParam.split('=')
