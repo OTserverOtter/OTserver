@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { APIError, JobCancelledError } from 'payload'
 
 const mocks = vi.hoisted(() => ({
+  cleanupEvents: vi.fn(),
   executeImport: vi.fn(),
   maintenance: vi.fn(),
   metadataSync: vi.fn(),
@@ -10,6 +11,7 @@ const mocks = vi.hoisted(() => ({
   reapplyAssetClasses: vi.fn(),
   feeds: vi.fn(),
   releases: vi.fn(),
+  serverReleaseCheck: vi.fn(),
   worker: undefined as undefined | { queue: string },
 }))
 
@@ -38,6 +40,14 @@ vi.mock('../../src/vulnerabilities/feeds', () => ({
   executeScheduledVulnerabilityFeedSync: mocks.scheduledFeedSync,
 }))
 vi.mock('../../src/tags/assign', () => ({ reapplyAssetTags: mocks.reapplyTags }))
+vi.mock('../../src/application/events', () => ({
+  EVENT_CLEANUP_TASK: 'event-cleanup-v1',
+  cleanupExpiredEvents: mocks.cleanupEvents,
+}))
+vi.mock('../../src/application/serverReleases', () => ({
+  SERVER_RELEASE_CHECK_TASK: 'server-release-check-v1',
+  executeServerReleaseCheck: mocks.serverReleaseCheck,
+}))
 
 vi.mock('../../src/integrations/payload/workerContext', () => ({
   currentWorker: () => mocks.worker,
@@ -73,6 +83,17 @@ beforeEach(() => {
   mocks.scheduledFeedSync.mockResolvedValue(undefined)
   mocks.reapplyTags.mockResolvedValue({ scanned: 4, updated: 2 })
   mocks.reapplyAssetClasses.mockResolvedValue({ scanned: 4, updated: 2 })
+  mocks.cleanupEvents.mockResolvedValue({
+    cutoff: '2026-01-01T00:00:00.000Z',
+    deletedEvents: 3,
+    retentionDays: 14,
+  })
+  mocks.serverReleaseCheck.mockResolvedValue({
+    currentVersion: '0.27.0',
+    latestVersion: '0.28.0',
+    status: 'notified',
+    updateAvailable: true,
+  })
 })
 
 describe('Payload job configuration', () => {
@@ -383,6 +404,84 @@ describe('Payload job configuration', () => {
     await expect(run(args)).rejects.toThrow('temporary database or network failure')
     expect(req.payload.logger.warn).toHaveBeenLastCalledWith(
       expect.objectContaining({ event: 'asset-tags.reapply-failed', jobID: 'tag-job' }),
+    )
+  })
+
+  it('cleans up expired events only on the maintenance worker and logs failures safely', async () => {
+    const run = jobs.tasks!.find((task) => task.slug === 'event-cleanup-v1')!
+      .handler as unknown as Handler
+    const req = request()
+    const args = { input: { version: 1 }, job: { id: 'event-cleanup-job' }, req }
+    await expect(run(args)).rejects.toBeInstanceOf(JobCancelledError)
+    mocks.worker = { queue: 'maintenance' }
+    await expect(run({ ...args, input: { version: 2 } })).rejects.toBeInstanceOf(JobCancelledError)
+    expect(await run(args)).toEqual({ output: { deletedEvents: 3 } })
+    expect(mocks.cleanupEvents).toHaveBeenCalledWith(req.payload, req)
+    expect(req.payload.logger.info).toHaveBeenCalledWith(
+      expect.objectContaining({
+        event: 'event-cleanup.completed',
+        jobID: 'event-cleanup-job',
+        deletedEvents: 3,
+        retentionDays: 14,
+      }),
+    )
+
+    mocks.cleanupEvents.mockRejectedValueOnce(
+      Object.assign(new Error('Invalid retention'), { status: 400 }),
+    )
+    await expect(run(args)).rejects.toBeInstanceOf(JobCancelledError)
+    mocks.cleanupEvents.mockRejectedValueOnce(
+      Object.assign(new Error('Database host'), { code: 'ECONNRESET' }),
+    )
+    await expect(run(args)).rejects.toThrow('temporary database or network failure')
+    expect(req.payload.logger.warn).toHaveBeenLastCalledWith(
+      expect.objectContaining({ event: 'event-cleanup.failed', jobID: 'event-cleanup-job' }),
+    )
+  })
+
+  it('checks OTserver container releases only on the maintenance worker and classifies retries', async () => {
+    const run = jobs.tasks!.find((task) => task.slug === 'server-release-check-v1')!
+      .handler as unknown as Handler
+    const req = request()
+    const args = { input: { version: 1 }, job: { id: 'server-release-job' }, req }
+    await expect(run(args)).rejects.toBeInstanceOf(JobCancelledError)
+    mocks.worker = { queue: 'maintenance' }
+    await expect(run({ ...args, input: { version: 2 } })).rejects.toBeInstanceOf(JobCancelledError)
+    expect(await run(args)).toEqual({
+      output: {
+        currentVersion: '0.27.0',
+        latestVersion: '0.28.0',
+        status: 'notified',
+        updateAvailable: true,
+      },
+    })
+    expect(mocks.serverReleaseCheck).toHaveBeenCalledWith(req.payload)
+    expect(req.payload.logger.info).toHaveBeenCalledWith(
+      expect.objectContaining({
+        event: 'server-release-check.completed',
+        jobID: 'server-release-job',
+        status: 'notified',
+      }),
+    )
+
+    mocks.serverReleaseCheck.mockRejectedValueOnce(new APIError('GHCR unavailable', 503))
+    await expect(run(args)).rejects.toThrow('GHCR unavailable')
+
+    mocks.serverReleaseCheck.mockRejectedValueOnce(
+      Object.assign(new Error('Database host'), { code: 'ECONNRESET' }),
+    )
+    await expect(run(args)).rejects.toThrow('temporary database or network failure')
+
+    mocks.serverReleaseCheck.mockRejectedValueOnce(new APIError('Invalid GHCR payload', 400))
+    await expect(run(args)).rejects.toBeInstanceOf(JobCancelledError)
+
+    mocks.serverReleaseCheck.mockRejectedValueOnce(new Error('Unexpected non-API error'))
+    await expect(run(args)).rejects.toBeInstanceOf(JobCancelledError)
+    expect(req.payload.logger.warn).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        event: 'server-release-check.job-failed',
+        jobID: 'server-release-job',
+      }),
     )
   })
 })

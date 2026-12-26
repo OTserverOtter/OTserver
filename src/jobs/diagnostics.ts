@@ -1,5 +1,6 @@
 import { APIError, type PayloadHandler } from 'payload'
 import { getAuthorization } from '../access/authorization'
+import { readCurrentServerVersion } from '../domain/serverReleases'
 
 export const workerDiagnostics: PayloadHandler = async (req) => {
   if (!(await getAuthorization(req)).isAdmin)
@@ -49,6 +50,7 @@ export const workerDiagnostics: PayloadHandler = async (req) => {
   })
   return Response.json(
     {
+      version: readCurrentServerVersion()?.normalized ?? null,
       queues,
       feeds: feeds.docs,
       lastSuccessfulMaintenanceAt: maintenance.docs[0]?.lastSuccessAt || null,

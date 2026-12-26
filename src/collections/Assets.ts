@@ -13,6 +13,7 @@ import {
 import { applyAssetSearch } from '../search/assetLucene'
 import { trackHumanAssetChanges } from '../importers/assetQuality'
 import { assignDefaultAssetClass } from './AssetClasses'
+import { notifyAssetChange } from '../application/assetNotifications'
 import { exportAssetsCSV } from './AssetExport'
 import { sanitizeCustomFieldValues } from './AssetFields'
 import { assignVulnerabilityCount } from '../vulnerabilities/match'
@@ -988,7 +989,7 @@ export const Assets: CollectionConfig = {
       assignAssetTagsBeforeChange,
     ],
     beforeOperation: [applyAssetSearch],
-    afterChange: [syncManualEndpoint],
+    afterChange: [syncManualEndpoint, notifyAssetChange],
     afterDelete: [releaseDeletedAssetBindings],
   },
   indexes: [

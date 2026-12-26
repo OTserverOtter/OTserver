@@ -807,6 +807,7 @@ describe('Otter security and scheduling boundaries', () => {
       canConfigureOtter: false,
       isAdmin: false,
       readableSiteIDs: [],
+      roleID: null,
       writableSiteIDs: [],
     })
     req.context.siteAuthorization = Promise.resolve(denied)

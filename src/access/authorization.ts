@@ -13,6 +13,7 @@ type Authorization = {
   canConfigureOtter: boolean
   isAdmin: boolean
   readableSiteIDs: string[]
+  roleID: string | null
   writableSiteIDs: string[]
 }
 
@@ -21,6 +22,7 @@ const noAuthorization: Authorization = {
   canConfigureOtter: false,
   isAdmin: false,
   readableSiteIDs: [],
+  roleID: null,
   writableSiteIDs: [],
 }
 
@@ -97,6 +99,7 @@ export const getAuthorization = async (req: PayloadRequest): Promise<Authorizati
         canApproveChanges: true,
         canConfigureOtter: true,
         isAdmin: true,
+        roleID: String(role.id ?? roleID),
       }
 
     const readableRoots = new Set<string>()
@@ -122,6 +125,7 @@ export const getAuthorization = async (req: PayloadRequest): Promise<Authorizati
       canConfigureOtter: Boolean(role.otterConfig),
       isAdmin: false,
       readableSiteIDs,
+      roleID: String(role.id ?? roleID),
       writableSiteIDs,
     }
   })()

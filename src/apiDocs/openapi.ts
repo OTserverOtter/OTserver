@@ -2,9 +2,9 @@ import { buildOpenApiDocument } from '@seshuk/payload-plugin-openapi'
 import type { Payload } from 'payload'
 
 // Non-admins never receive access-control/configuration collections (see AGENTS.md):
-// they see only the inventory collections, self-service auth operations, and health probes.
+// they see only the inventory collections, self-service auth/notification operations, and health probes.
 const userVisiblePath =
-  /^\/api\/(assets|sites|asset-classes|tags|tag-groups|asset-imports)(\/|$)|^\/api\/users\/(login|logout|me|access|refresh-token|forgot-password|reset-password|unlock)$|^\/api\/health\/ready$|^\/health\/live$|^\/api-docs\/openapi\.json$/
+  /^\/api\/(assets|sites|asset-classes|tags|tag-groups|asset-imports)(\/|$)|^\/api\/events\/(inbox|acknowledge-all|[^/]+\/acknowledge)$|^\/api\/users\/(login|logout|me|access|refresh-token|forgot-password|reset-password|unlock)$|^\/api\/health\/ready$|^\/health\/live$|^\/api-docs\/openapi\.json$/
 
 type OpenApiDocument = {
   paths?: Record<string, unknown>

@@ -184,6 +184,43 @@ The scanner-source fallback is low quality. User-entered import overrides are hu
   history. If a plan marks an inventory update as required, closing it requires a reconciliation
   reference; existing plans may leave inventory impact unset. Disabling the register retains its
   records.
+- In-application events (`events`) and per-user acknowledgements (`event-acknowledgements`) are
+  audited collections targeted by audience (`roles`, `admins`, `all`), role alert subscriptions
+  (`alertCategories`, `emailAlerts`), and optional site read scope; scanner and MCP principals are
+  denied. Each user acknowledges events independently via `/api/events/inbox`,
+  `/api/events/:id/acknowledge`, and `/api/events/acknowledge-all` (same-origin browser POSTs).
+  The fenced `maintenance` queue schedules daily `event-cleanup-v1` retention cleanup using the
+  configurable Application settings retention window (default 14 days) and cascades
+  acknowledgement deletes. Outbound email hooks into Payload CMS via `settingsEmailAdapter`,
+  disabled by default and configured dynamically in Application settings with write-only encrypted
+  SMTP credentials and an administrator-only `/api/events/test-email` check.
+- Role-based asset notifications (`user-roles.assetNotifications`) are all off by default
+  (`notifyOnNewAsset`, `notifyOnFieldChange`, `watchedFields`, `watchedCustomFields`), including on
+  the protected `Admin` role. When `notifyOnFieldChange` is enabled, at least one built-in or custom
+  field must be selected. Matching uses descendant site inheritance (or all sites for `Admin`),
+  targets the role directly via `audience: 'roles'` and `category: 'inventory'` independently of
+  `alertCategories` (while `emailAlerts` still governs email delivery), groups roles with identical
+  matched-field signatures into one event per asset save, and skips internal churn contexts
+  (`skipAssetNotifications`, `vulnerabilityCountSync`, `networkProjection`, `assetClassMigration`,
+  `assetClassReclassification`, `assetTagReclassification`, `assetTagRefresh`, `identityMigration`).
+  On cross-site transfers, roles covering only the previous site who watch `site` receive a
+  separate departure event without the destination site, unrelated field values, or asset link.
+  Notification and email failures never roll back asset writes or imports, and queued imports flush
+  deferred emails after transaction commit.
+- Official tagged Docker images bake the stripped stable semver tag (`X.Y.Z`) into `ENV OTSERVER_VERSION`
+  and the `org.opencontainers.image.version` OCI label (non-tag builds leave `OTSERVER_VERSION` empty
+  so local/dev images skip release checks without network calls). When
+  `events.serverReleaseNotifications` (under Notifications & events) is enabled (default `true`) and
+  `OTSERVER_RELEASE_CHECKS` is not `off`, the fenced `maintenance` queue schedules daily
+  `server-release-check-v1` checks against `ghcr.io/otserverotter/otserver` via the anonymous OCI
+  Distribution Registry v2 token and `tags/list` API, ignoring non-semver, floating (`X.Y`,
+  `latest`), signature/attestation, and prerelease tags. Newer releases emit a role-targeted
+  (`audience: 'roles'`, `category: 'system'`, omitting `targetRoles` so `emitEvent` delivers to
+  Administrators and roles subscribed to `system` alerts) notification without an internal `link`,
+  placing the GHCR package URL (`https://github.com/otserverotter/OTserver/pkgs/container/otserver`)
+  in the message and `metadata.packageUrl`, deduplicated atomically via
+  `ApplicationSettings.serverReleaseCheck.lastNotifiedVersion` so event retention cleanup does not
+  re-notify for the same release.
 - `site-types.blockImports` defaults to false; seed Continent, Country, City, Enterprise, and Site / plant with it enabled,
   preserving administrator changes on subsequent starts. It applies only to sites directly assigned
   that type, never to descendants with a different type. Enforce the current type policy through
@@ -646,8 +683,10 @@ the first account receives the protected Admin role.
   administrator operations endpoint before relying on external mode.
 - For a custom Compose deployment, pass the optional settings from `.env` into container
   `environment` explicitly: `OTSERVER_PUBLIC_URL` and `OTSERVER_QUEUED_IMPORTS` as fallbacks,
-  `OTSERVER_OTTER_ENCRYPTION_KEY`, `OTSERVER_VULNERABILITY_FEEDS`, `OTSERVER_WORKER_MODE`, and
-  `NODE_OPTIONS`. The minimal README deployment passes only the database URL and application secret.
+  `OTSERVER_OTTER_ENCRYPTION_KEY`, `OTSERVER_VULNERABILITY_FEEDS`, `OTSERVER_RELEASE_CHECKS`,
+  `OTSERVER_WORKER_MODE`, and `NODE_OPTIONS`. Pass `OTSERVER_VERSION` only as a Docker build argument
+  for local builds; do not set an empty `OTSERVER_VERSION` in runtime `environment` on prebuilt GHCR
+  images. The minimal README deployment passes only the database URL and application secret.
 - External workers use the same database and `OTSERVER_SECRET` as the web application. Import workers
   need read access to `import-files`; maintenance workers need read/write access and the same online
   feed setting as the web process. The existing Compose `workers` profile defines these services.

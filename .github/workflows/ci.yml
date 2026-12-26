@@ -120,6 +120,14 @@ jobs:
         with:
           submodules: recursive
           persist-credentials: false
+      - name: Determine release version
+        id: version
+        run: |
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+          else
+            echo "version=" >> "$GITHUB_OUTPUT"
+          fi
       - uses: docker/setup-buildx-action@v3
       - uses: docker/build-push-action@v6
         with:
@@ -127,21 +135,25 @@ jobs:
           platforms: linux/amd64
           provenance: mode=min
           outputs: type=oci,dest=${{ runner.temp }}/image.tar
+          build-args: |
+            OTSERVER_VERSION=${{ steps.version.outputs.version }}
           labels: |
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
             org.opencontainers.image.revision=${{ github.sha }}
-            org.opencontainers.image.version=${{ github.ref_name }}
+            org.opencontainers.image.version=${{ steps.version.outputs.version || github.ref_name }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
       - name: Smoke-test the archived manifest
         id: smoke
+        env:
+          OTSERVER_EXPECT_VERSION: ${{ steps.version.outputs.version }}
         run: |
           archive="oci-archive:$RUNNER_TEMP/image.tar"
           repo=127.0.0.1:5000/otserver
           skopeo copy --all --preserve-digests --dest-tls-verify=false --digestfile "$RUNNER_TEMP/digest" "$archive" "docker://$repo:candidate"
           digest=$(cat "$RUNNER_TEMP/digest")
           docker pull "$repo@$digest"
-          OTSERVER_TEST_IMAGE="$repo@$digest" sh tests/container-bootstrap.sh
+          OTSERVER_TEST_IMAGE="$repo@$digest" OTSERVER_EXPECT_VERSION="$OTSERVER_EXPECT_VERSION" sh tests/container-bootstrap.sh
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
           echo "otter=$(git rev-parse HEAD:otserver-otter)" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v7
