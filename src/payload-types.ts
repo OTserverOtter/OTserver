@@ -1704,6 +1704,95 @@ export interface UserRole {
    */
   emailAlerts?: boolean | null;
   /**
+   * Opt-in notifications for assets in permitted sites (all sites for Admin). These target this role directly and do not require selecting the Inventory alert category; email delivery follows "Send email alerts".
+   */
+  assetNotifications?: {
+    /**
+     * Notify users in this role when a new asset is created or imported in a permitted site.
+     */
+    notifyOnNewAsset?: boolean | null;
+    /**
+     * Notify users in this role when any selected built-in or custom field changes on an asset in a permitted site.
+     */
+    notifyOnFieldChange?: boolean | null;
+    /**
+     * Select one or more built-in asset fields to monitor for changes.
+     */
+    watchedFields?:
+      | (
+          | 'name'
+          | 'description'
+          | 'site'
+          | 'assetClass'
+          | 'status'
+          | 'lifecycle'
+          | 'physicalKind'
+          | 'baselined'
+          | 'mergedInto'
+          | 'replacedBy'
+          | 'slotCapacity'
+          | 'purdueLevels'
+          | 'assetOwner'
+          | 'location'
+          | 'manualTags'
+          | 'automaticTags'
+          | 'notes'
+          | 'ipAddress'
+          | 'macAddress'
+          | 'networkMask'
+          | 'gatewayAddress'
+          | 'hostname'
+          | 'protocols'
+          | 'networkAdapterVendor'
+          | 'vendor'
+          | 'model'
+          | 'serialNumber'
+          | 'catalogNumber'
+          | 'partNumber'
+          | 'orderNumber'
+          | 'productFamily'
+          | 'firmwareVersion'
+          | 'hardwareVersion'
+          | 'softwareVersion'
+          | 'versionComponent'
+          | 'operatingSystem'
+          | 'operatingSystemVersion'
+          | 'operatingSystemVendor'
+          | 'osAccuracy'
+          | 'vulnerabilityCount'
+          | 'potentialVulnerabilityCount'
+          | 'lastSeen'
+          | 'importSource'
+          | 'sourceVersion'
+          | 'lastImportedAt'
+          | 'assetNumber'
+          | 'supportedProtocols'
+          | 'deviceLogging'
+          | 'deviceAccounts'
+          | 'backupDetails'
+          | 'baselineImage'
+          | 'distributor'
+          | 'hypervisor'
+          | 'hypervisorLocation'
+          | 'endpointProtection'
+          | 'manufacturedAt'
+          | 'localTimeZone'
+          | 'networkMonitoring'
+          | 'communicationMethod'
+          | 'timeSource'
+          | 'inventoryReviewedAt'
+          | 'inventoryReviewedBy'
+          | 'inventoryReviewDue'
+          | 'inventoryReviewNotes'
+          | 'inventoryNotApplicable'
+        )[]
+      | null;
+    /**
+     * Select one or more custom asset fields to monitor for changes.
+     */
+    watchedCustomFields?: (string | AssetField)[] | null;
+  };
+  /**
    * Each permission applies to the selected site and all descendants.
    */
   permissions?:
@@ -3319,6 +3408,14 @@ export interface UserRolesSelect<T extends boolean = true> {
   approveChanges?: T;
   alertCategories?: T;
   emailAlerts?: T;
+  assetNotifications?:
+    | T
+    | {
+        notifyOnNewAsset?: T;
+        notifyOnFieldChange?: T;
+        watchedFields?: T;
+        watchedCustomFields?: T;
+      };
   permissions?:
     | T
     | {

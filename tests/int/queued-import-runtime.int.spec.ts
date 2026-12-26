@@ -39,6 +39,10 @@ vi.mock('../../src/application/processImport', () => ({
   processImport: mocks.processImport,
 }))
 
+vi.mock('../../src/application/assetNotifications', () => ({
+  flushDeferredEventEmails: vi.fn(async () => undefined),
+}))
+
 import {
   executeQueuedImport,
   fileDigest,

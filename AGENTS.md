@@ -194,6 +194,19 @@ The scanner-source fallback is low quality. User-entered import overrides are hu
   acknowledgement deletes. Outbound email hooks into Payload CMS via `settingsEmailAdapter`,
   disabled by default and configured dynamically in Application settings with write-only encrypted
   SMTP credentials and an administrator-only `/api/events/test-email` check.
+- Role-based asset notifications (`user-roles.assetNotifications`) are all off by default
+  (`notifyOnNewAsset`, `notifyOnFieldChange`, `watchedFields`, `watchedCustomFields`), including on
+  the protected `Admin` role. When `notifyOnFieldChange` is enabled, at least one built-in or custom
+  field must be selected. Matching uses descendant site inheritance (or all sites for `Admin`),
+  targets the role directly via `audience: 'roles'` and `category: 'inventory'` independently of
+  `alertCategories` (while `emailAlerts` still governs email delivery), groups roles with identical
+  matched-field signatures into one event per asset save, and skips internal churn contexts
+  (`skipAssetNotifications`, `vulnerabilityCountSync`, `networkProjection`, `assetClassMigration`,
+  `assetClassReclassification`, `assetTagReclassification`, `assetTagRefresh`, `identityMigration`).
+  On cross-site transfers, roles covering only the previous site who watch `site` receive a
+  separate departure event without the destination site, unrelated field values, or asset link.
+  Notification and email failures never roll back asset writes or imports, and queued imports flush
+  deferred emails after transaction commit.
 - Official tagged Docker images bake the stripped stable semver tag (`X.Y.Z`) into `ENV OTSERVER_VERSION`
   and the `org.opencontainers.image.version` OCI label (non-tag builds leave `OTSERVER_VERSION` empty
   so local/dev images skip release checks without network calls). When

@@ -13,6 +13,10 @@ import {
   hideFromNonAdmins,
   relationshipID,
 } from '../access/authorization'
+import {
+  ASSET_NOTIFICATION_FIELD_OPTIONS,
+  validateAssetNotificationSettings,
+} from '../domain/assetNotifications'
 import { EVENT_CATEGORY_OPTIONS } from '../domain/events'
 import { mongoSession } from '../integrations/payload/mongo'
 
@@ -48,6 +52,29 @@ const protectAdminRole: CollectionBeforeChangeHook = ({ context, data, originalD
     return { ...data, isAdmin: true, name: ADMIN_ROLE_NAME, permissions: [] }
   }
   return { ...data, isAdmin: false }
+}
+
+const validateAssetNotifications: CollectionBeforeChangeHook = ({ data, originalDoc }) => {
+  const previous =
+    originalDoc?.assetNotifications &&
+    typeof originalDoc.assetNotifications === 'object' &&
+    !Array.isArray(originalDoc.assetNotifications)
+      ? (originalDoc.assetNotifications as Record<string, unknown>)
+      : {}
+  const incoming =
+    data.assetNotifications &&
+    typeof data.assetNotifications === 'object' &&
+    !Array.isArray(data.assetNotifications)
+      ? (data.assetNotifications as Record<string, unknown>)
+      : {}
+  const merged = { ...previous, ...incoming }
+  const result = validateAssetNotificationSettings({
+    notifyOnFieldChange: merged.notifyOnFieldChange,
+    watchedFields: merged.watchedFields,
+    watchedCustomFields: merged.watchedCustomFields,
+  })
+  if (result !== true) throw new APIError(result, 400)
+  return data
 }
 
 const preventDeletingAdminOrUsedRole: CollectionBeforeDeleteHook = async ({ id, req }) => {
@@ -188,6 +215,60 @@ export const UserRoles: CollectionConfig = {
       },
     },
     {
+      name: 'assetNotifications',
+      label: 'Asset notifications',
+      type: 'group',
+      admin: {
+        description:
+          'Opt-in notifications for assets in permitted sites (all sites for Admin). These target this role directly and do not require selecting the Inventory alert category; email delivery follows "Send email alerts".',
+      },
+      fields: [
+        {
+          name: 'notifyOnNewAsset',
+          label: 'Notify when new assets are found',
+          type: 'checkbox',
+          defaultValue: false,
+          admin: {
+            description:
+              'Notify users in this role when a new asset is created or imported in a permitted site.',
+          },
+        },
+        {
+          name: 'notifyOnFieldChange',
+          label: 'Notify when asset fields change',
+          type: 'checkbox',
+          defaultValue: false,
+          admin: {
+            description:
+              'Notify users in this role when any selected built-in or custom field changes on an asset in a permitted site.',
+          },
+        },
+        {
+          name: 'watchedFields',
+          label: 'Watched asset fields',
+          type: 'select',
+          hasMany: true,
+          defaultValue: [],
+          options: [...ASSET_NOTIFICATION_FIELD_OPTIONS],
+          admin: {
+            condition: (_, siblingData) => Boolean(siblingData?.notifyOnFieldChange),
+            description: 'Select one or more built-in asset fields to monitor for changes.',
+          },
+        },
+        {
+          name: 'watchedCustomFields',
+          label: 'Watched custom fields',
+          type: 'relationship',
+          relationTo: 'asset-fields',
+          hasMany: true,
+          admin: {
+            condition: (_, siblingData) => Boolean(siblingData?.notifyOnFieldChange),
+            description: 'Select one or more custom asset fields to monitor for changes.',
+          },
+        },
+      ],
+    },
+    {
       name: 'permissions',
       type: 'array',
       admin: {
@@ -223,7 +304,7 @@ export const UserRoles: CollectionConfig = {
     },
   ],
   hooks: {
-    beforeChange: [protectAdminRole],
+    beforeChange: [protectAdminRole, validateAssetNotifications],
     beforeDelete: [preventDeletingAdminOrUsedRole],
   },
 }

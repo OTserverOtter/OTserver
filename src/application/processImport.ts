@@ -28,7 +28,10 @@ import {
 } from '../identity/reconcile'
 import { scopedKey } from '../identity/keys'
 import { withRequestContext } from '../integrations/payload/context'
+import { mongoSession } from '../integrations/payload/mongo'
 import { activeCatalog } from '../metadata/runtime'
+import { flushCommittedEventEmails, flushDeferredEventEmails } from './assetNotifications'
+import type { EventDocument } from './events'
 import { assertSiteAllowsImports } from './importSites'
 
 const parsers = {
@@ -538,8 +541,13 @@ const processImportInContext = async ({
 
 export const processImport = async (
   input: Parameters<typeof processImportInContext>[0],
-): Promise<AssetImport> =>
-  withRequestContext(
+): Promise<AssetImport> => {
+  const ownsDeferredEmails = !Array.isArray(input.req.context.deferredEventEmails)
+  const deferredEventEmails: EventDocument[] = ownsDeferredEmails
+    ? []
+    : (input.req.context.deferredEventEmails as EventDocument[])
+
+  const result = await withRequestContext(
     input.req,
     {
       assetImport: true,
@@ -553,6 +561,26 @@ export const processImport = async (
       assetTagRuntime: undefined,
       assetClassRuleMatchers: undefined,
       assetClassRuleClasses: undefined,
+      assetNotificationRoles: undefined,
+      assetNotificationSiteAncestors: undefined,
+      assetNotificationCustomFieldLabels: undefined,
+      deferredEventEmails,
     },
     () => processImportInContext(input),
   )
+
+  if (ownsDeferredEmails && deferredEventEmails.length) {
+    const session = await mongoSession(input.req)
+    if (session) {
+      // Never send SMTP or write emailDispatchedAt inside an uncommitted transaction.
+      const pending = [...deferredEventEmails]
+      session.once('ended', () => {
+        void flushCommittedEventEmails(input.req.payload, pending)
+      })
+    } else {
+      await flushDeferredEventEmails(input.req.payload, deferredEventEmails)
+    }
+  }
+
+  return result
+}

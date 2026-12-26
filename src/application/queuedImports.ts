@@ -13,6 +13,8 @@ import { getAuthorization, relationshipID } from '../access/authorization'
 import { inTransaction } from '../integrations/payload/transactions'
 import { withRequestContext } from '../integrations/payload/context'
 import { processImport } from './processImport'
+import { flushDeferredEventEmails } from './assetNotifications'
+import type { EventDocument } from './events'
 import { safeFailure, transientFailure } from '../jobs/errors'
 import type { AssetImport } from '../payload-types'
 import { principalRequest, systemRequest } from '../integrations/payload/requests'
@@ -211,6 +213,7 @@ export const executeQueuedImport = async (
     )
       throw new APIError('Unsupported import inputs.', 400)
     // Recheck current user and authorization in each attempt, then commit all inventory and completion together.
+    const deferredEventEmails: EventDocument[] = []
     await inTransaction(req, async () => {
       const current = await payload.findByID({
         collection: 'asset-imports',
@@ -224,7 +227,9 @@ export const executeQueuedImport = async (
       if (current.status === 'completed') return
       if (current.status !== 'running' || current.jobID !== jobID)
         throw new APIError('Import state changed.', 409)
-      await processImport({ doc: current, data: bytes, req, throwValidationErrors: true })
+      await withRequestContext(req, { deferredEventEmails }, () =>
+        processImport({ doc: current, data: bytes, req, throwValidationErrors: true }),
+      )
       await payload.update({
         collection: 'asset-imports',
         id: doc.id,
@@ -233,6 +238,9 @@ export const executeQueuedImport = async (
         data: { completedAt: new Date().toISOString() },
       })
     })
+    if (deferredEventEmails.length) {
+      await flushDeferredEventEmails(payload, deferredEventEmails)
+    }
     payload.logger.info({
       event: 'import.completed',
       importID,

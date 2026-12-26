@@ -517,6 +517,7 @@ export const migrateIdentity: PayloadHandler = async (req) => {
     for (const asset of assets.docs) {
       const updated = await req.payload.update({
         collection: 'assets',
+        context: { skipAssetNotifications: true },
         id: asset.id,
         data: {
           uuid: asset.uuid || randomUUID(),
