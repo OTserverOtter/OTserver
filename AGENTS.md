@@ -246,14 +246,39 @@ The scanner-source fallback is low quality. User-entered import overrides are hu
   snapshots, and require scanner version 0.18.0 or newer when it is `true`.
   `noModbusTcp` disables Modbus TCP discovery; omit its default `false` from run snapshots, and
   require scanner version 0.20.0 or newer when it is `true`.
-  New configurations enable MELSEC binary 3E Read Type Name. Send `melsec: true` only to scanners
-  with `melsec-sweep-v1` to authorize the target sweep. `melsecEndpoints` overrides listeners by
-  IPv4 address; legacy explicit-only probing requires `melsec-v1`. Accept only
-  explicit `tcp://IPv4:PORT` or `udp://IPv4:PORT` endpoints within the configuration's targets,
-  at most 32 entries and one per IPv4 address. `noMelsec` disables probing without clearing the
-  saved list. Omit unused MELSEC fields from run snapshots. Migration
-  `20261220_090000_otter_melsec_defaults` preserves the previously enabled, disabled, or
-  explicit-only scope of existing configurations without changing existing run snapshots.
+  `noDpws` disables active read-only WS-Discovery (UDP/3702) and DPWS metadata exchange; omit its
+  default `false` from run snapshots, and require the `dpws-v1` scanner capability when it is
+  `true`. Map DPWS `ThisModel` (`Manufacturer`, `ModelName`, `ModelNumber`) and `ThisDevice`
+  (`FriendlyName`, `FirmwareVersion`, `SerialNumber`) onto existing asset fields (`vendor`, `model`,
+  `catalogNumber`, `name`, `firmwareVersion`, `serialNumber`) with high quality. Normalize valid
+  DPWS `EndpointReference` URIs (`dpws:<epr>`) into site-scoped `network-endpoints.interfaceKey`
+  endpoint identity for MAC-less and MAC-bearing identity matching and conflict detection without
+  mapping to `assets.uuid` or auto-merging distinct physical assets. Keep `MetadataVersion`,
+  `Types`, `Scopes`, URLs, hosted services, and vendor extensions in raw evidence without promoting
+  `MetadataVersion` to firmware or auto-minting physical serial identity keys.
+  `noMdns` disables active read-only mDNS / DNS-SD discovery on UDP/5353; omit its default `false`
+  from run snapshots, and require the `mdns-v1` scanner capability when it is `true`. Treat `mdns`
+  observations as `low` quality because TXT metadata is unauthenticated and spoofable: map fitting
+  fields onto existing asset fields (`hostname`, `name`, `vendor`, `model`, `partNumber`,
+  `firmwareVersion`, `softwareVersion`, `operatingSystem`, `serialNumber`, `protocols`) without
+  adding new asset fields, keeping `fw` separate from `sw`/`ver`/`version`, never auto-minting
+  hardware serial keys or `assets.uuid`, and keeping MAC-less mDNS observations unresolved. Map
+  target-scoped DNS-SD SRV services onto `service-bindings` (using each listener's normalized
+  `protocol` and optional TXT `path` as `route`) and combine known OT/IIoT protocols into
+  `assets.protocols`. Keep unmapped TXT keys (`id`, `uuid`, `build`, `caps`, `url`, `port`,
+  `proto`, `auth`, `tls`, `txtvers`), IPv6/off-target addresses, TTLs, and goodbye/truncation
+  evidence in `raw`.
+  New configurations enable MELSEC binary 3E Read Type Name by default (`noMelsec` is the sole
+  toggle under Protocols & Features > Disable protocols, and `melsecEndpoints` lives under
+  Protocol Configuration > MELSEC). When MELSEC is not disabled by `noProtocols` or `noMelsec`,
+  send `melsec: true` only to scanners with `melsec-sweep-v1` to authorize the target sweep.
+  `melsecEndpoints` overrides listeners by IPv4 address; legacy explicit-only probing requires
+  `melsec-v1`. Accept only explicit `tcp://IPv4:PORT` or `udp://IPv4:PORT` endpoints within the
+  configuration's targets, at most 32 entries and one per IPv4 address. `noMelsec` disables
+  probing without clearing the saved list. Omit unused MELSEC fields from run snapshots.
+  Migrations `20261220_090000_otter_melsec_defaults` and
+  `20261223_220000_otter_melsec_single_toggle` preserve previously disabled or explicit-only
+  MELSEC scopes and remove legacy `configuration.melsec` without changing existing run snapshots.
   Keep the reported model and manufacturer scoped to the destination module observation. Never
   merge those fields into the physical asset associated with the listener.
   Keep the original MELSEC payload, including routing and listeners, in Discovery evidence; show
@@ -292,8 +317,10 @@ The scanner-source fallback is low quality. User-entered import overrides are hu
   Preserve explicit choices and existing run snapshots. The `20261121_150000_otter_protocol_defaults`
   migration disables unset IO-Link and CDP options, `20261211_120000_otter_modbus_defaults` disables
   unset Modbus TCP options, `20261211_150000_otter_self_report_defaults` sets unset `selfReport`
-  options to `false`, and `20261212_120000_otter_micro_otter_defaults` sets unset `microOtter`
-  options to `false`; back up and run `pnpm migrate` before resuming managed scans. Older scanners
+  options to `false`, `20261212_120000_otter_micro_otter_defaults` sets unset `microOtter`
+  options to `false`, `20261223_090000_otter_dpws_defaults` sets unset `noDpws` options to
+  `true`, and `20261223_150000_otter_mdns_defaults` sets unset `noMdns` options to `true`; back up
+  and run `pnpm migrate` before resuming managed scans. Older scanners
   must meet the existing minimum version or capability for any gated option used.
   Manual configuration runs require a Yes/No authorization confirmation. Schedules derive their
   scanner and exact site from the selected configuration on save, ignoring supplied scope fields.

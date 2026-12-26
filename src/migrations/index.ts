@@ -16,6 +16,9 @@ import * as migration_20261211_120000_otter_modbus_defaults from './20261211_120
 import * as migration_20261211_150000_otter_self_report_defaults from './20261211_150000_otter_self_report_defaults'
 import * as migration_20261212_120000_otter_micro_otter_defaults from './20261212_120000_otter_micro_otter_defaults'
 import * as migration_20261220_090000_otter_melsec_defaults from './20261220_090000_otter_melsec_defaults'
+import * as migration_20261223_090000_otter_dpws_defaults from './20261223_090000_otter_dpws_defaults'
+import * as migration_20261223_150000_otter_mdns_defaults from './20261223_150000_otter_mdns_defaults'
+import * as migration_20261223_220000_otter_melsec_single_toggle from './20261223_220000_otter_melsec_single_toggle'
 
 export const migrations = [
   {
@@ -107,5 +110,20 @@ export const migrations = [
     up: migration_20261220_090000_otter_melsec_defaults.up,
     down: migration_20261220_090000_otter_melsec_defaults.down,
     name: '20261220_090000_otter_melsec_defaults',
+  },
+  {
+    up: migration_20261223_090000_otter_dpws_defaults.up,
+    down: migration_20261223_090000_otter_dpws_defaults.down,
+    name: '20261223_090000_otter_dpws_defaults',
+  },
+  {
+    up: migration_20261223_150000_otter_mdns_defaults.up,
+    down: migration_20261223_150000_otter_mdns_defaults.down,
+    name: '20261223_150000_otter_mdns_defaults',
+  },
+  {
+    up: migration_20261223_220000_otter_melsec_single_toggle.up,
+    down: migration_20261223_220000_otter_melsec_single_toggle.down,
+    name: '20261223_220000_otter_melsec_single_toggle',
   },
 ]

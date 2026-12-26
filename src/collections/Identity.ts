@@ -163,7 +163,11 @@ export const NetworkEndpoints: CollectionConfig = {
     ],
     afterChange: [syncEndpointProjection],
   },
-  indexes: [{ fields: ['site', 'macAddress'] }, { fields: ['asset', 'endedAt'] }],
+  indexes: [
+    { fields: ['site', 'macAddress'] },
+    { fields: ['site', 'interfaceKey'] },
+    { fields: ['asset', 'endedAt'] },
+  ],
 }
 
 export const ServiceBindings = base('service-bindings', [

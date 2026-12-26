@@ -1,13 +1,17 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
+  dpwsEndpointReference,
   endpointEvidence,
   expandPhysicalEvidence,
   observationIdentity,
   serviceEvidence,
 } from '@/identity/evidence'
 import {
+  dpwsEndpointKey,
   endpointBindingKey,
   hardwareKey,
+  isDpwsEndpointKey,
+  normalizeDpwsEndpointReference,
   normalizeIdentity,
   OT_NAMESPACE,
   record,
@@ -47,6 +51,35 @@ describe('identity evidence boundaries', () => {
       endpointBindingKey('site-b', '00:11:22:33:44:55', 'device-a', ''),
     )
     expect(scopedKey('site-a', '192.0.2.1')).not.toBe(scopedKey('site-b', '192.0.2.1'))
+    expect(normalizeDpwsEndpointReference('URN:UUID:11112222-3333-4444-5555-666677778888')).toBe(
+      'urn:uuid:11112222-3333-4444-5555-666677778888',
+    )
+    expect(normalizeDpwsEndpointReference('11112222-3333-4444-5555-666677778888')).toBe(
+      'urn:uuid:11112222-3333-4444-5555-666677778888',
+    )
+    expect(normalizeDpwsEndpointReference('URN:SE:M580:01')).toBe('urn:SE:M580:01')
+    for (const bad of [
+      '',
+      'not-a-uri',
+      'urn:uuid:00000000-0000-0000-0000-000000000000',
+      'urn:uuid:ffffffff-ffff-ffff-ffff-ffffffffffff',
+      '00000000-0000-0000-0000-000000000000',
+      'urn:unknown',
+      'http:///',
+      'urn:uuid:11112222-3333-4444-5555-666677778888 extra',
+      `urn:se:${'a'.repeat(260)}`,
+    ])
+      expect(normalizeDpwsEndpointReference(bad)).toBeUndefined()
+    const dpwsKey = dpwsEndpointKey('urn:uuid:11112222-3333-4444-5555-666677778888')!
+    expect(dpwsKey).toBe('dpws:urn:uuid:11112222-3333-4444-5555-666677778888')
+    expect(isDpwsEndpointKey(dpwsKey)).toBe(true)
+    expect(isDpwsEndpointKey('ifIndex:1')).toBe(false)
+    expect(endpointBindingKey('site-a', undefined, 'device-a', dpwsKey)).toBe(
+      endpointBindingKey('site-a', undefined, 'device-b', dpwsKey),
+    )
+    expect(endpointBindingKey('site-a', undefined, 'device-a', dpwsKey)).not.toBe(
+      endpointBindingKey('site-b', undefined, 'device-a', dpwsKey),
+    )
   })
 
   it('does not mistake malformed or partial protocol values for physical identity', () => {
@@ -414,6 +447,170 @@ describe('identity evidence boundaries', () => {
     ])
     expect(serviceEvidence({ ports: [{ key: 'tcp:102', source: 's7' }] })).toEqual([])
     expect(serviceEvidence({})).toEqual([])
+    // Explicit listener protocol and route take precedence and suppress duplicate inferred port bindings.
+    expect(
+      serviceEvidence({
+        ports: [
+          { key: 'udp:5353', source: 'mdns' },
+          { key: 'tcp:4840', source: 'mdns', raw: { protocol: 'opc-ua' } },
+        ],
+        observations: [
+          {
+            source: 'mdns',
+            ipAddress: '192.0.2.28',
+            raw: {
+              listeners: [
+                {
+                  address: '192.0.2.28',
+                  transport: 'udp',
+                  port: 5353,
+                  protocol: 'mdns',
+                  route: [],
+                },
+                {
+                  address: '192.0.2.28',
+                  transport: 'tcp',
+                  port: 4840,
+                  protocol: 'opc-ua',
+                  route: '/UA/Line1',
+                },
+              ],
+            },
+          },
+        ],
+      }),
+    ).toEqual([
+      {
+        address: '192.0.2.28',
+        transport: 'udp',
+        port: 5353,
+        protocol: 'mdns',
+        source: 'mdns',
+      },
+      {
+        address: '192.0.2.28',
+        transport: 'tcp',
+        port: 4840,
+        protocol: 'opc-ua',
+        route: '/UA/Line1',
+        source: 'mdns',
+      },
+    ])
+    // Inferred ports without explicit listeners still honor port.raw.protocol when present.
+    expect(
+      serviceEvidence({
+        ports: [{ key: 'tcp:1883', source: 'mdns', raw: { protocol: 'mqtt' } }],
+        observations: [{ source: 'mdns', fields: { ipAddress: '192.0.2.29' } }],
+      }),
+    ).toEqual([
+      {
+        address: '192.0.2.29',
+        transport: 'tcp',
+        port: 1883,
+        protocol: 'mqtt',
+        source: 'mdns',
+      },
+    ])
+    const dpwsObs = {
+      source: 'dpws',
+      raw: {
+        wsDiscovery: { endpointReference: 'urn:uuid:11112222-3333-4444-5555-666677778888' },
+      },
+    }
+    expect(dpwsEndpointReference([dpwsObs])).toBe(
+      'dpws:urn:uuid:11112222-3333-4444-5555-666677778888',
+    )
+    expect(
+      dpwsEndpointReference([
+        {
+          source: 'dpws',
+          raw: {
+            relationship: {
+              host: { endpointReferences: ['urn:uuid:22222222-3333-4444-5555-666677778888'] },
+            },
+          },
+        },
+      ]),
+    ).toBe('dpws:urn:uuid:22222222-3333-4444-5555-666677778888')
+    // Conflicting DPWS EPRs on one device fail closed.
+    expect(
+      dpwsEndpointReference([
+        dpwsObs,
+        {
+          source: 'dpws',
+          raw: {
+            wsDiscovery: { endpointReference: 'urn:uuid:22222222-3333-4444-5555-666677778888' },
+          },
+        },
+      ]),
+    ).toBeUndefined()
+    // When SNMP already sets interfaceKey, DPWS EPR is attached as a companion anchor without duplicating IPs.
+    expect(
+      endpointEvidence({
+        macAddress: mac,
+        interfaces: [
+          { macAddress: mac, key: 'ifIndex:1', source: 'snmp', ipAddresses: ['192.0.2.1'] },
+        ],
+        observations: [dpwsObs],
+      }),
+    ).toEqual([
+      {
+        macAddress: mac,
+        interfaceKey: 'ifIndex:1',
+        source: 'snmp',
+        addresses: [{ address: '192.0.2.1' }],
+      },
+      {
+        interfaceKey: 'dpws:urn:uuid:11112222-3333-4444-5555-666677778888',
+        source: 'dpws',
+        addresses: [],
+      },
+    ])
+    // When the primary MAC interface has no interfaceKey, DPWS EPR attaches directly to it.
+    expect(
+      endpointEvidence({
+        macAddress: mac,
+        interfaces: [{ macAddress: mac, source: 'arp', ipAddresses: ['192.0.2.2'] }],
+        observations: [dpwsObs],
+      }),
+    ).toEqual([
+      {
+        macAddress: mac,
+        interfaceKey: 'dpws:urn:uuid:11112222-3333-4444-5555-666677778888',
+        source: 'arp',
+        addresses: [{ address: '192.0.2.2' }],
+      },
+    ])
+    // When the primary interface already carries the DPWS EPR key, no duplicate anchor is added.
+    expect(
+      endpointEvidence({
+        macAddress: mac,
+        interfaces: [
+          {
+            macAddress: mac,
+            key: 'dpws:urn:uuid:11112222-3333-4444-5555-666677778888',
+            source: 'dpws',
+            ipAddresses: ['192.0.2.3'],
+          },
+        ],
+        observations: [dpwsObs],
+      }),
+    ).toEqual([
+      {
+        macAddress: mac,
+        interfaceKey: 'dpws:urn:uuid:11112222-3333-4444-5555-666677778888',
+        source: 'dpws',
+        addresses: [{ address: '192.0.2.3' }],
+      },
+    ])
+    // A MAC-less device with DPWS evidence emits a standalone DPWS anchor endpoint.
+    expect(endpointEvidence({ observations: [dpwsObs] })).toEqual([
+      {
+        interfaceKey: 'dpws:urn:uuid:11112222-3333-4444-5555-666677778888',
+        source: 'dpws',
+        addresses: [],
+      },
+    ])
   })
 
   it('searches all current addresses consistently, including exclusions', () => {

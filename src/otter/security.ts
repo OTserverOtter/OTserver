@@ -134,7 +134,9 @@ const configKeys = new Set([
   'noFins',
   'noFox',
   'noDnp3',
+  'noDpws',
   'noIec61850',
+  'noMdns',
   'noNetbios',
   'noSmb',
   'noRpc',
@@ -146,7 +148,6 @@ const configKeys = new Set([
   'noCdp',
   'noModbusTcp',
   'noMelsec',
-  'melsec',
   'melsecEndpoints',
   'selfReport',
   'selfReportConfig',
@@ -565,13 +566,7 @@ export const validateOtterConfiguration = (input: unknown) => {
       400,
     )
 
-  for (const key of [
-    'passiveEnabled',
-    'passiveIdle',
-    'selfReport',
-    'microOtter',
-    'melsec',
-  ] as const) {
+  for (const key of ['passiveEnabled', 'passiveIdle', 'selfReport', 'microOtter'] as const) {
     if (config[key] !== undefined && typeof config[key] !== 'boolean')
       throw new APIError(`${key} must be a boolean.`, 400)
   }

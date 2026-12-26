@@ -350,6 +350,17 @@ describe('Micro-Otter inventory-v1 validator and mapper', () => {
       .map((field) => field.label)
     expect(sectionLabels).toEqual(['Disable protocols', 'Activate features'])
 
+    const disableSection = protocolsTab.fields.find(
+      (field) => field.type === 'collapsible' && field.label === 'Disable protocols',
+    )
+    const disableNames =
+      disableSection && disableSection.type === 'collapsible'
+        ? disableSection.fields.map((field) => ('name' in field ? field.name : ''))
+        : []
+    expect(disableNames).toContain('noMelsec')
+    expect(disableNames).not.toContain('melsec')
+    expect(disableNames).not.toContain('melsecEndpoints')
+
     const activateSection = protocolsTab.fields.find(
       (field) => field.type === 'collapsible' && field.label === 'Activate features',
     )
@@ -365,9 +376,18 @@ describe('Micro-Otter inventory-v1 validator and mapper', () => {
       .map((field) => field.label)
     expect(configSectionLabels).toEqual([
       'Beckhoff ADS',
+      'MELSEC',
       'OPC UA',
       'Self-report (Internal Micro-Otter collector)',
     ])
+    const melsecConfigSection = protocolConfigTab.fields.find(
+      (field) => field.type === 'collapsible' && field.label === 'MELSEC',
+    )
+    expect(
+      melsecConfigSection && melsecConfigSection.type === 'collapsible'
+        ? melsecConfigSection.fields
+        : [],
+    ).toEqual([expect.objectContaining({ name: 'melsecEndpoints', type: 'json' })])
 
     expect(tabs[3].fields).toEqual(
       expect.arrayContaining([

@@ -2,7 +2,8 @@ import { isIP } from 'node:net'
 import type { PayloadRequest } from 'payload'
 import type { Asset, AssetIdentifier, NetworkEndpoint } from '../payload-types'
 import type { ImportedAsset } from '../importers/types'
-import { hardwareKey, scopedKey, text, endpointBindingKey } from './keys'
+import { hardwareKey, isDpwsEndpointKey, scopedKey, text, endpointBindingKey } from './keys'
+import { dpwsEndpointReference } from './evidence'
 import { normalizeMAC, validateMACAddress } from '../domain/network'
 import { idOf, requireWritableAsset } from './access'
 import { writeAudit } from '../collections/AuditLogs'
@@ -62,6 +63,9 @@ export const resolveImportedIdentity = async (
   let endpoint: NetworkEndpoint | undefined
   let blocked = false
   let unresolved = false
+  const dpwsKey =
+    input.endpoints?.find((item) => isDpwsEndpointKey(item.interfaceKey))?.interfaceKey ||
+    dpwsEndpointReference(input.observations || [])
   if (input.macAddress) {
     const endpoints = await req.payload.find({
       collection: 'network-endpoints',
@@ -106,6 +110,71 @@ export const resolveImportedIdentity = async (
         })
         if (!bindings.totalDocs) current = await requireWritableAsset(legacy.docs[0].id, req)
       }
+    }
+  }
+  let dpwsEndpoint: NetworkEndpoint | undefined
+  let dpwsAsset: Asset | undefined
+  if (dpwsKey) {
+    const dpwsEndpoints = await req.payload.find({
+      collection: 'network-endpoints',
+      depth: 0,
+      limit: 1,
+      overrideAccess: false,
+      req,
+      where: {
+        and: [
+          { site: { equals: site } },
+          { interfaceKey: { equals: dpwsKey } },
+          { endedAt: { exists: false } },
+        ],
+      },
+    })
+    dpwsEndpoint = dpwsEndpoints.docs[0]
+    if (dpwsEndpoint?.asset && (await removeOrphanedBindings(idOf(dpwsEndpoint.asset), req)))
+      dpwsEndpoint = undefined
+    if (dpwsEndpoint?.asset) dpwsAsset = await requireWritableAsset(idOf(dpwsEndpoint.asset), req)
+    if (!current && dpwsAsset) {
+      current = dpwsAsset
+      endpoint = dpwsEndpoint
+    } else if (current && dpwsAsset && current.id !== dpwsAsset.id && !input.identity) {
+      blocked = true
+      await openIdentityCase(
+        {
+          site,
+          asset: current.id,
+          candidate: dpwsAsset.id,
+          kind: 'identity-conflict',
+          confidence: 2,
+          reason:
+            'Observed MAC address and DPWS EndpointReference belong to different assets; review and merge or correct the endpoint association.',
+          evidence: { macAddress: input.macAddress, endpointReference: dpwsKey },
+        },
+        req,
+      )
+    } else if (
+      current &&
+      !dpwsAsset &&
+      endpoint &&
+      isDpwsEndpointKey(endpoint.interfaceKey) &&
+      endpoint.interfaceKey !== dpwsKey &&
+      !input.identity
+    ) {
+      blocked = true
+      await openIdentityCase(
+        {
+          site,
+          asset: current.id,
+          kind: 'identity-conflict',
+          confidence: 2,
+          reason:
+            'DPWS EndpointReference changed at this endpoint; review endpoint identity before replacing.',
+          evidence: {
+            previousEndpointReference: endpoint.interfaceKey,
+            endpointReference: dpwsKey,
+          },
+        },
+        req,
+      )
     }
   }
   const endpointAsset = current
@@ -200,7 +269,7 @@ export const resolveImportedIdentity = async (
       req,
     )
   }
-  if (!input.macAddress && !input.identity) unresolved = true
+  if (!input.macAddress && !dpwsKey && !input.identity) unresolved = true
   return {
     current,
     endpoint,
@@ -317,7 +386,10 @@ export const bindImportedIdentity = async (
     })
   }
   const bound: NetworkEndpoint[] = []
-  for (const [bindingKey, endpoint] of coalesced) {
+  const companionDpwsAnchors: string[] = []
+  for (const [initialBindingKey, incomingEndpoint] of coalesced) {
+    let endpoint = incomingEndpoint
+    let bindingKey = initialBindingKey
     const existing = await req.payload.find({
       collection: 'network-endpoints',
       depth: 0,
@@ -329,6 +401,56 @@ export const bindImportedIdentity = async (
     let current: NetworkEndpoint | undefined = existing.docs[0]
     if (current?.asset && (await removeOrphanedBindings(idOf(current.asset), req)))
       current = undefined
+    if (!current && isDpwsEndpointKey(endpoint.interfaceKey)) {
+      const dpwsInterfaceKey = endpoint.interfaceKey
+      const byDpws = await req.payload.find({
+        collection: 'network-endpoints',
+        depth: 0,
+        limit: 1,
+        overrideAccess: false,
+        req,
+        where: {
+          and: [
+            { site: { equals: site } },
+            { interfaceKey: { equals: dpwsInterfaceKey } },
+            { endedAt: { exists: false } },
+          ],
+        },
+      })
+      let existingDpws: NetworkEndpoint | undefined = byDpws.docs[0]
+      if (existingDpws?.asset && (await removeOrphanedBindings(idOf(existingDpws.asset), req)))
+        existingDpws = undefined
+      if (existingDpws?.asset && idOf(existingDpws.asset) !== asset.id) {
+        await openIdentityCase(
+          {
+            site,
+            asset: asset.id,
+            candidate: idOf(existingDpws.asset),
+            kind: 'identity-conflict',
+            confidence: 2,
+            reason:
+              'An observed DPWS EndpointReference is already associated with another physical asset.',
+            evidence: { endpointReference: dpwsInterfaceKey },
+          },
+          req,
+        )
+        continue
+      }
+      if (existingDpws) {
+        if (!endpoint.macAddress && existingDpws.macAddress) {
+          // MAC-less DPWS rescan of an asset whose MAC endpoint is already known: preserve the MAC.
+          current = existingDpws
+          endpoint = { ...endpoint, macAddress: existingDpws.macAddress }
+          bindingKey = endpointBindingKey(site, existingDpws.macAddress, asset.id, dpwsInterfaceKey)
+        } else if (endpoint.macAddress && !existingDpws.macAddress) {
+          // Upgrade the previously MAC-less DPWS endpoint in place with the discovered MAC.
+          current = existingDpws
+        } else {
+          // Keep the unique DPWS key on the original endpoint while binding the additional MAC.
+          endpoint = { ...endpoint, interfaceKey: undefined }
+        }
+      }
+    }
     if (current?.asset && idOf(current.asset) !== asset.id) {
       await openIdentityCase(
         {
@@ -348,8 +470,26 @@ export const bindImportedIdentity = async (
       bound.push(current)
       continue
     }
+    let resolvedInterfaceKey = endpoint.interfaceKey || current?.interfaceKey || undefined
+    if (
+      current?.interfaceKey &&
+      !isDpwsEndpointKey(current.interfaceKey) &&
+      !current.interfaceKey.startsWith('manual:') &&
+      isDpwsEndpointKey(endpoint.interfaceKey)
+    ) {
+      // Preserve an existing SNMP/host interface key on the MAC endpoint and anchor the DPWS EPR separately.
+      resolvedInterfaceKey = current.interfaceKey
+      companionDpwsAnchors.push(endpoint.interfaceKey)
+    }
+    const pureDpwsAnchor =
+      isDpwsEndpointKey(resolvedInterfaceKey) &&
+      !endpoint.macAddress &&
+      !current?.macAddress &&
+      endpoint.addresses.length === 0 &&
+      coalesced.size > 1
     const fields = {
       ...endpoint,
+      interfaceKey: resolvedInterfaceKey,
       site,
       asset: asset.id,
       lastSeen: observedAt,
@@ -404,9 +544,11 @@ export const bindImportedIdentity = async (
           : []),
       ],
     )
-    fields.addresses = (merged.data.addresses ||
-      current?.addresses ||
-      fields.addresses) as typeof fields.addresses
+    fields.addresses = pureDpwsAnchor
+      ? []
+      : ((merged.data.addresses ||
+          current?.addresses ||
+          fields.addresses) as typeof fields.addresses)
     fields.name = (merged.data.name || current?.name || fields.name) as typeof fields.name
     const endpointData = { ...fields, fieldProvenance: merged.fieldProvenance }
     if (current?.source === 'human') endpointData.source = 'human'
@@ -444,6 +586,69 @@ export const bindImportedIdentity = async (
         req,
         targetCollection: 'network-endpoints',
       })
+  }
+  for (const anchorKey of new Set(companionDpwsAnchors)) {
+    const anchorBindingKey = endpointBindingKey(site, undefined, asset.id, anchorKey)
+    const existingAnchor = await req.payload.find({
+      collection: 'network-endpoints',
+      depth: 0,
+      limit: 1,
+      overrideAccess: false,
+      req,
+      where: {
+        and: [
+          { site: { equals: site } },
+          { interfaceKey: { equals: anchorKey } },
+          { endedAt: { exists: false } },
+        ],
+      },
+    })
+    let anchor: NetworkEndpoint | undefined = existingAnchor.docs[0]
+    if (anchor?.asset && (await removeOrphanedBindings(idOf(anchor.asset), req))) anchor = undefined
+    if (anchor?.asset && idOf(anchor.asset) !== asset.id) {
+      await openIdentityCase(
+        {
+          site,
+          asset: asset.id,
+          candidate: idOf(anchor.asset),
+          kind: 'identity-conflict',
+          confidence: 2,
+          reason:
+            'An observed DPWS EndpointReference is already associated with another physical asset.',
+          evidence: { endpointReference: anchorKey },
+        },
+        req,
+      )
+      continue
+    }
+    if (!anchor) {
+      const created = await req.payload.create({
+        collection: 'network-endpoints',
+        data: {
+          site,
+          asset: asset.id,
+          interfaceKey: anchorKey,
+          addresses: [],
+          bindingKey: anchorBindingKey,
+          firstSeen: observedAt,
+          lastSeen: observedAt,
+          reachability: 'online',
+          source: 'dpws',
+        },
+        overrideAccess: false,
+        req,
+      })
+      bound.push(created)
+    } else if (!anchor.lastSeen || observedAt > anchor.lastSeen) {
+      const updated = await req.payload.update({
+        collection: 'network-endpoints',
+        id: anchor.id,
+        data: { lastSeen: observedAt, reachability: 'online' },
+        overrideAccess: false,
+        req,
+      })
+      bound.push(updated)
+    }
   }
   for (const service of input.services || []) {
     const matching = bound.filter((endpoint) =>
